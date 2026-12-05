@@ -1,0 +1,522 @@
+"""Pydantic contracts for Phase 3 persistent learner data, auth, mastery, misconceptions, challenges, recommendations, and evaluation."""
+
+from typing import Annotated, Any, Literal
+
+from pydantic import Field
+
+from .models import Circuit, ContractModel
+
+MasteryStatus = Literal["unseen", "novice", "developing", "proficient", "mastered"]
+ExperienceLevel = Literal["beginner", "intermediate", "advanced"]
+RecommendationCategory = Literal["remediate", "review", "advance", "challenge"]
+ChallengeCategory = Literal[
+    "conceptual",
+    "mcq",
+    "gate_exercise",
+    "circuit_construction",
+    "probability",
+    "debugging",
+    "algorithm",
+    "optimization",
+]
+
+
+class ConceptSpec(ContractModel):
+    concept_id: str
+    name: str
+    description: str
+    level: Annotated[int, Field(ge=1, le=4, strict=True)]
+    prerequisites: list[str]
+    mastery_threshold: float = 0.65
+
+
+class TaskSpecSummary(ContractModel):
+    task_id: str
+    title: str
+    concept_id: str
+    secondary_concepts: list[str] = Field(default_factory=list)
+    difficulty: Annotated[int, Field(ge=1, le=4, strict=True)]
+    task_type: Literal["circuit", "code", "assessment"]
+    category: ChallengeCategory = "circuit_construction"
+    prompt: str
+    hints: list[str] = Field(default_factory=list)
+    estimated_minutes: int = 5
+    starter_circuit: Circuit | None = None
+    starter_code: str | None = None
+    assessment_options: list[str] = Field(default_factory=list)
+    source: Literal["curated", "template_generated", "llm_generated"] = "curated"
+    validated: bool = True
+
+
+class CurriculumResponse(ContractModel):
+    concepts: list[ConceptSpec]
+    tasks: list[TaskSpecSummary]
+
+
+class MasteryRuleConfig(ContractModel):
+    """Explicit, inspectable parameters for the Phase 3 rule-based mastery engine."""
+
+    initial_mastery: float = 0.0
+    alpha_pass: float = 0.42
+    alpha_fail: float = 0.25
+    secondary_concept_weight: float = 0.5
+    difficulty_multipliers: dict[int, float] = Field(
+        default_factory=lambda: {1: 0.95, 2: 1.0, 3: 1.10, 4: 1.25}
+    )
+    hint_penalty_per_hint: float = 0.08
+    max_hint_penalty: float = 0.32
+    streak_bonus_step: float = 0.035
+    max_streak_bonus: float = 0.10
+    consecutive_failure_penalty: float = 0.05
+    decay_grace_days: float = 7.0
+    decay_rate_per_day: float = 0.02
+    decay_floor: float = 0.15
+    novice_max: float = 0.40
+    developing_max: float = 0.60
+    proficient_max: float = 0.80
+    min_attempts_for_mastery: int = 2
+    prereq_mastery_threshold: float = 0.60
+    review_interval_days: float = 7.0
+
+
+class MasteryRuleBreakdown(ContractModel):
+    weighted_accuracy: float
+    decay_applied: float
+    streak_bonus_last: float
+    hint_penalty_last: float
+    last_effective_score: float
+    rules_triggered: list[str]
+
+
+class MasteryRuleTrace(ContractModel):
+    concept_id: str
+    concept_weight: float
+    prior_mastery: float
+    days_since_last_practice: float
+    decay_delta: float
+    decayed_prior: float
+    raw_score: float
+    hint_penalty: float
+    effective_score: float
+    difficulty_factor: float
+    learning_rate: float
+    streak_bonus: float
+    struggle_penalty: float
+    new_mastery: float
+    new_confidence: float
+    status_before: MasteryStatus
+    status_after: MasteryStatus
+    rules_triggered: list[str]
+    explanation: str
+
+
+class ConceptMasteryState(ContractModel):
+    concept_id: str
+    concept_name: str
+    level: int
+    prerequisites: list[str]
+    prerequisites_met: bool
+    mastery_score: float
+    mastery_percent: int = 0
+    status_label: str = "Unseen"
+    status: MasteryStatus
+    confidence: float
+    bkt_mastery: float = 0.15
+    attempt_count: int
+    success_count: int
+    consecutive_successes: int
+    consecutive_failures: int
+    last_practiced_at: str | None = None
+    updated_at: str
+    rule_breakdown: MasteryRuleBreakdown | None = None
+
+
+class CreateLearnerRequest(ContractModel):
+    learner_id: Annotated[
+        str,
+        Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$"),
+    ]
+    display_name: Annotated[str, Field(min_length=1, max_length=100)]
+    email: str | None = None
+    experience_level: ExperienceLevel = "beginner"
+    learning_goal: str | None = None
+
+
+class LearnerSummary(ContractModel):
+    learner_id: str
+    display_name: str
+    experience_level: ExperienceLevel
+    learning_goal: str | None = None
+    overall_mastery: float
+    overall_mastery_percent: int = 0
+    mastered_concepts: int
+    total_concepts: int
+    total_attempts: int
+    completed_challenges: int = 0
+    accuracy: float = 0.0
+    created_at: str
+    updated_at: str
+
+
+class LearnerProfileResponse(ContractModel):
+    learner_id: str
+    display_name: str
+    email: str | None = None
+    experience_level: ExperienceLevel
+    learning_goal: str | None = None
+    overall_mastery: float
+    overall_mastery_percent: int = 0
+    mastered_concepts: int
+    total_concepts: int
+    total_attempts: int
+    completed_challenges: int = 0
+    accuracy: float = 0.0
+    total_time_seconds: float = 0.0
+    total_hints_used: int = 0
+    created_at: str
+    updated_at: str
+    concept_mastery: list[ConceptMasteryState]
+
+
+class RegisterRequest(ContractModel):
+    username: Annotated[str, Field(min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")]
+    display_name: Annotated[str, Field(min_length=1, max_length=100)]
+    email: str | None = None
+    password: Annotated[str, Field(min_length=6, max_length=128)]
+    experience_level: ExperienceLevel = "beginner"
+    learning_goal: str | None = None
+
+
+class LoginRequest(ContractModel):
+    username_or_email: Annotated[str, Field(min_length=1, max_length=128)]
+    password: Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class AuthUserInfo(ContractModel):
+    user_id: str
+    username: str
+    email: str | None = None
+    role: Literal["learner", "researcher", "admin"] = "learner"
+    learner_id: str
+    created_at: str
+    last_login_at: str | None = None
+
+
+class AuthResponse(ContractModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_at: str
+    user: AuthUserInfo
+    profile: LearnerProfileResponse
+
+
+class MisconceptionDiagnosis(ContractModel):
+    misconception_id: str | None = None
+    learner_id: str | None = None
+    attempt_id: str | None = None
+    task_id: str | None = None
+    concept_id: str
+    misconception_code: str
+    title: str
+    description: str
+    confidence: Annotated[float, Field(ge=0.0, le=1.0)]
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    corrective_explanation: str
+    recommended_action: str
+    recommended_task_id: str | None = None
+    resolved: bool = False
+    detected_at: str | None = None
+
+
+class SubmitAttemptRequest(ContractModel):
+    task_id: str
+    submission_type: Literal["circuit", "code", "assessment"] | None = None
+    circuit: Circuit | None = None
+    code: str | None = None
+    selected_option: Annotated[int, Field(ge=0, strict=True)] | None = None
+    passed: bool | None = None
+    score: Annotated[float, Field(ge=0.0, le=1.0)] | None = None
+    hints_used: Annotated[int, Field(ge=0, le=20, strict=True)] = 0
+    duration_seconds: Annotated[float, Field(ge=0.0)] = 0.0
+    submitted_at: str | None = None
+
+
+class EvaluationFeedback(ContractModel):
+    passed: bool
+    score: float
+    submission_type: Literal["circuit", "code", "assessment"]
+    feedback: str
+    state_fidelity: float | None = None
+    measurement_tvd: float | None = None
+    circuit_metrics: dict[str, Any] | None = None
+    checks: list[dict[str, Any]] = Field(default_factory=list)
+    compiled_circuit: Circuit | None = None
+    suggested_improvement: str | None = None
+
+
+class AttemptRecord(ContractModel):
+    attempt_id: str
+    learner_id: str
+    task_id: str
+    primary_concept_id: str
+    concept_ids: list[str]
+    submitted_at: str
+    passed: bool
+    score: float
+    hints_used: int
+    duration_seconds: float
+    submission_type: Literal["circuit", "code", "assessment"]
+    evaluation: EvaluationFeedback
+    mastery_before: dict[str, float]
+    mastery_after: dict[str, float]
+    mastery_traces: list[MasteryRuleTrace]
+    misconceptions: list[MisconceptionDiagnosis] = Field(default_factory=list)
+
+
+class RecommendationScoreBreakdown(ContractModel):
+    need_score: float
+    prereq_readiness: float
+    zpd_fit: float
+    novelty: float
+    decay_urgency: float
+    unlock_impact: float
+    misconception_boost: float = 0.0
+    category_bonus: float
+
+
+class RecommendationItem(ContractModel):
+    rank: int
+    task_id: str
+    title: str
+    concept_id: str
+    concept_name: str
+    difficulty: int
+    task_type: Literal["circuit", "code", "assessment"]
+    category: RecommendationCategory
+    priority_score: float
+    score_breakdown: RecommendationScoreBreakdown
+    prerequisites_met: bool
+    current_mastery: float
+    predicted_success_prob: float
+    target_misconception: str | None = None
+    rationale: str
+
+
+class RecommendationResponse(ContractModel):
+    recommendation_id: str
+    learner_id: str
+    generated_at: str
+    strategy: str
+    items: list[RecommendationItem]
+
+
+class AttemptSubmissionResponse(ContractModel):
+    attempt: AttemptRecord
+    updated_mastery: list[ConceptMasteryState]
+    recommendations: RecommendationResponse
+    detected_misconceptions: list[MisconceptionDiagnosis] = Field(default_factory=list)
+
+
+class GenerateChallengeRequest(ContractModel):
+    learner_id: str | None = None
+    concept_id: str | None = None
+    difficulty: Annotated[int, Field(ge=1, le=4, strict=True)] | None = None
+    category: ChallengeCategory | None = None
+    use_llm: bool = False
+    seed: Annotated[int, Field(ge=0, le=2**32 - 1, strict=True)] | None = None
+
+
+class ChallengeValidationCheck(ContractModel):
+    check_name: str
+    passed: bool
+    detail: str
+
+
+class ChallengeValidationReport(ContractModel):
+    valid: bool
+    schema_valid: bool
+    simulation_succeeded: bool
+    reference_passed: bool
+    starter_fails_as_expected: bool | None = None
+    checks: list[ChallengeValidationCheck] = Field(default_factory=list)
+
+
+class GeneratedChallengeRecord(ContractModel):
+    challenge: TaskSpecSummary
+    reference_circuit: Circuit | None = None
+    correct_option_index: int | None = None
+    solution_explanation: str
+    validation: ChallengeValidationReport
+    created_for_learner_id: str | None = None
+    created_at: str
+
+
+class ValidateChallengeRequest(ContractModel):
+    title: str
+    concept_id: str
+    difficulty: Annotated[int, Field(ge=1, le=4, strict=True)] = 2
+    category: ChallengeCategory = "circuit_construction"
+    task_type: Literal["circuit", "assessment"] = "circuit"
+    prompt: str
+    hints: list[str] = Field(default_factory=list)
+    starter_circuit: Circuit | None = None
+    reference_circuit: Circuit | None = None
+    target_state_wire: dict[str, list[float]] | None = None
+    target_probs_wire: dict[str, float] | None = None
+    required_gates: list[str] = Field(default_factory=list)
+    forbidden_gates: list[str] = Field(default_factory=list)
+    max_gates: int | None = None
+    max_cnots: int | None = None
+    assessment_options: list[str] = Field(default_factory=list)
+    correct_option_index: int | None = None
+
+
+class DifficultyPerformanceStat(ContractModel):
+    difficulty: int
+    attempts: int
+    passed: int
+    accuracy: float
+    avg_duration_seconds: float
+
+
+class MasteryHistoryPoint(ContractModel):
+    step: int
+    submitted_at: str
+    task_id: str
+    primary_concept_id: str
+    passed: bool
+    overall_mastery_percent: int
+    primary_mastery_percent: int
+
+
+class AnalyticsDashboardResponse(ContractModel):
+    learner_id: str
+    display_name: str
+    experience_level: ExperienceLevel
+    total_attempts: int
+    completed_challenges: int
+    overall_accuracy: float
+    overall_mastery_percent: int
+    avg_duration_seconds: float
+    total_hints_used: int
+    strong_concepts: list[str]
+    weak_concepts: list[str]
+    concept_mastery: list[ConceptMasteryState]
+    performance_by_difficulty: list[DifficultyPerformanceStat]
+    mastery_timeline: list[MasteryHistoryPoint]
+    active_misconceptions: list[MisconceptionDiagnosis]
+    recent_attempts: list[AttemptRecord]
+    recommendations: list[RecommendationItem]
+
+
+class ReplayEvaluationMetrics(ContractModel):
+    learner_id: str
+    total_attempts: int
+    pass_rate: float
+    outcome_accuracy: float
+    brier_score: float
+    rmse: float
+    log_loss: float
+    roc_auc: float | None = None
+    bkt_accuracy: float = 0.0
+    bkt_brier_score: float = 0.0
+    mean_mastery_gain: float
+    final_overall_mastery: float
+    prereq_compliance_rate: float
+    determinism_verified: bool
+
+
+class BenchmarkRequest(ContractModel):
+    num_learners: Annotated[int, Field(ge=5, le=200, strict=True)] = 30
+    steps_per_learner: Annotated[int, Field(ge=5, le=50, strict=True)] = 24
+    seed: Annotated[int, Field(ge=0, le=2**32 - 1, strict=True)] = 42
+
+
+class PolicyBenchmarkResult(ContractModel):
+    policy_name: str
+    num_learners: int
+    total_interactions: int
+    mean_final_mastery: float
+    mean_mastery_gain: float
+    mean_pass_rate: float
+    mastered_concepts_per_learner: float
+    prereq_violation_rate: float
+    outcome_accuracy: float
+    brier_score: float
+    log_loss: float
+    roc_auc: float | None = None
+
+
+class BenchmarkResponse(ContractModel):
+    seed: int
+    rule_config: MasteryRuleConfig
+    policies: list[PolicyBenchmarkResult]
+    summary: str
+
+
+class MisconceptionEvalClassMetric(ContractModel):
+    misconception_code: str
+    support: int
+    precision: float
+    recall: float
+    f1: float
+
+
+class MisconceptionExperimentResult(ContractModel):
+    total_cases: int
+    accuracy: float
+    macro_precision: float
+    macro_recall: float
+    macro_f1: float
+    per_class: list[MisconceptionEvalClassMetric]
+    confusion_matrix: dict[str, dict[str, int]]
+
+
+class ChallengeGenExperimentResult(ContractModel):
+    total_generated: int
+    generation_success_rate: float
+    schema_validation_rate: float
+    simulation_success_rate: float
+    expected_behavior_pass_rate: float
+    invalid_candidate_rejection_rate: float
+
+
+class RecommendationExperimentPolicy(ContractModel):
+    policy_name: str
+    target_gap_hit_rate: float
+    prereq_compliance_rate: float
+    post_recommendation_mastery_gain: float
+    mean_targeted_mastery_after: float
+
+
+class RecommendationExperimentResult(ContractModel):
+    num_learners: int
+    seed: int
+    policies: list[RecommendationExperimentPolicy]
+    summary: str
+
+
+class Phase3ExperimentsResponse(ContractModel):
+    seed: int
+    experiment_1_adaptive_effectiveness: BenchmarkResponse
+    experiment_2_misconception_detection: MisconceptionExperimentResult
+    experiment_3_challenge_validation: ChallengeGenExperimentResult
+    experiment_4_recommendation_quality: RecommendationExperimentResult
+
+
+class WorkspaceCreateRequest(ContractModel):
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    learner_id: str | None = None
+    circuit_schema: dict[str, Any] = Field(default_factory=dict)
+    code: str = ""
+    selected_backend: str = "aer"
+
+
+class WorkspaceRecord(ContractModel):
+    id: str
+    name: str
+    learner_id: str | None = None
+    circuit_schema: dict[str, Any]
+    code: str
+    selected_backend: str
+    created_at: str

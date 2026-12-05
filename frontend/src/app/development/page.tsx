@@ -1,10 +1,18 @@
 "use client";
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { CodeEditor } from '@/components/CodeEditor';
 import { ResultsPanel } from '@/components/ResultsPanel';
 import { CircuitBuilder } from '@/components/circuit/CircuitBuilder';
 import { QuantumAPI, SimulateResponse, CircuitSchema } from '@/lib/apiClient';
+import {
+  AdaptiveAPI,
+  AttemptSubmissionResponse,
+  normalizeCircuitForBackend,
+  SESSION_STORAGE_KEYS,
+  TaskSpecSummary,
+} from '@/lib/adaptiveClient';
 
 export default function DevelopmentMode() {
   const [activeTab, setActiveTab] = useState<'builder' | 'code'>('builder');
@@ -60,11 +68,42 @@ export default function DevelopmentMode() {
   const [useNoise, setUseNoise] = useState(false);
   const [workspaceName, setWorkspaceName] = useState('My Workspace');
 
+  // Phase 3 Unified Learning Context
+  const [activeTask, setActiveTask] = useState<TaskSpecSummary | null>(null);
+  const [activeLearnerId, setActiveLearnerId] = useState<string>('');
+  const [learningEval, setLearningEval] = useState<AttemptSubmissionResponse | null>(null);
+
   useEffect(() => {
     fetch('/api/backends')
       .then(res => res.json())
       .then(data => setBackends(data.backends))
       .catch(console.error);
+
+    if (typeof window !== 'undefined') {
+      const storedLearner = localStorage.getItem(SESSION_STORAGE_KEYS.learnerId);
+      if (storedLearner) {
+        setActiveLearnerId(storedLearner);
+      }
+      const params = new URLSearchParams(window.location.search);
+      const taskId = params.get('taskId');
+      if (taskId) {
+        AdaptiveAPI.getTask(taskId)
+          .then((task) => {
+            setActiveTask(task);
+            if (task.starter_circuit) {
+              setSchema(task.starter_circuit);
+              setHistory([task.starter_circuit]);
+              setHistoryIndex(0);
+            }
+            if (task.starter_code) {
+              setCode(task.starter_code);
+            }
+          })
+          .catch(() => {
+            // Task unavailable if backend is offline
+          });
+      }
+    }
   }, []);
 
   const handleTabChange = async (newTab: 'builder' | 'code') => {
@@ -123,11 +162,38 @@ export default function DevelopmentMode() {
       await fetch('/api/workspaces', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: workspaceName, schema, code, selectedBackend })
+        body: JSON.stringify({
+          name: workspaceName,
+          learner_id: activeLearnerId || null,
+          schema,
+          code,
+          selectedBackend,
+        })
       });
       alert('Workspace saved successfully!');
     } catch (err: any) {
       setError('Failed to save workspace');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleSubmitLearningChallenge = async () => {
+    if (!activeTask || !activeLearnerId) return;
+    setIsLoading(true);
+    setError(null);
+    try {
+      const result = await AdaptiveAPI.submitAttempt(activeLearnerId, {
+        task_id: activeTask.task_id,
+        submission_type: activeTab === 'code' ? 'code' : 'circuit',
+        circuit: activeTab === 'builder' ? normalizeCircuitForBackend(schema, activeTask.task_id) : undefined,
+        code: activeTab === 'code' ? (code || '') : undefined,
+        hints_used: 0,
+        duration_seconds: 30,
+      });
+      setLearningEval(result);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to evaluate learning challenge.');
     } finally {
       setIsLoading(false);
     }
@@ -171,7 +237,7 @@ export default function DevelopmentMode() {
           <h1 className="text-lg font-bold text-primary tracking-wide">QORA</h1>
           <div className="flex gap-2">
             <span className="text-sm px-3 py-1 bg-borders rounded text-textMain">🧪 Development Lab</span>
-            <span className="text-sm px-3 py-1 hover:bg-borders rounded text-muted cursor-pointer transition-colors">📚 Learning</span>
+            <Link href="/learning" className="text-sm px-3 py-1 hover:bg-borders rounded text-muted cursor-pointer transition-colors">📚 Learning</Link>
           </div>
         </div>
         
@@ -283,6 +349,42 @@ export default function DevelopmentMode() {
           </div>
           
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
+             {activeTask && (
+                <div className="panel p-3 border-l-4 border-l-success space-y-2">
+                  <div className="text-xs font-semibold text-success uppercase">
+                    Active Learning Challenge
+                  </div>
+                  <div className="text-sm font-medium text-textMain">{activeTask.title}</div>
+                  <p className="text-xs text-muted">{activeTask.prompt}</p>
+                  {activeLearnerId ? (
+                    <button
+                      onClick={handleSubmitLearningChallenge}
+                      disabled={isLoading}
+                      className="w-full btn-primary text-xs py-1.5"
+                    >
+                      Grade & Update Mastery ({activeLearnerId})
+                    </button>
+                  ) : (
+                    <Link href="/learning" className="block text-xs text-primary underline">
+                      Select a learner in Adaptive Learning first
+                    </Link>
+                  )}
+                  {learningEval && (
+                    <div className="mt-2 pt-2 border-t border-borders text-xs space-y-1">
+                      <div className={learningEval.attempt.passed ? 'text-success font-semibold' : 'text-error font-semibold'}>
+                        {learningEval.attempt.passed ? 'Passed!' : 'Needs Review'} ({Math.round(learningEval.attempt.score * 100)}%)
+                      </div>
+                      <p className="text-muted">{learningEval.attempt.evaluation.feedback}</p>
+                      {learningEval.detected_misconceptions.map((m, idx) => (
+                        <div key={idx} className="p-2 rounded bg-warning/10 border border-warning/30 text-warning">
+                          <strong>{m.title}:</strong> {m.corrective_explanation}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+             )}
+
              {/* Evidence-based AI Card Placeholder */}
              <div className="panel p-3 border-l-4 border-l-primary">
                 <p className="text-sm text-textMain mb-2">✦ I am analyzing your workspace.</p>

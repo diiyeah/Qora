@@ -9,6 +9,7 @@ from .models import ContractModel
 ErrorType = Literal[
     "syntax", "invalid_gate", "qubit_out_of_range", "measurement",
     "timeout", "sandbox_violation", "backend_unavailable",
+    "not_found", "conflict",
 ]
 
 

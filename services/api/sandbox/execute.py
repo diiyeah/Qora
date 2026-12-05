@@ -1,11 +1,12 @@
-import subprocess
 import json
 import os
+import subprocess
+import sys
 import tempfile
 from typing import Any, cast
 from services.api.errors import PlatformError
 
-def execute_sandboxed_code(code: str) -> dict[str, Any]:
+def execute_sandboxed_code(code: str, timeout_seconds: float = 20.0) -> dict[str, Any]:
     """Execute Python code in an isolated subprocess with strict limits."""
     
     # Pre-parse the code to prevent dangerous imports (basic static analysis)
@@ -31,8 +32,24 @@ try:
         output = {{
             "num_qubits": circuit.num_qubits,
             "num_clbits": circuit.num_clbits,
-            "gates": [{"name": inst.operation.name, "qubits": [q._index for q in inst.qubits], "params": inst.operation.params} for inst in circuit.data if inst.operation.name != 'measure'],
-            "measurements": [{"qubit": inst.qubits[0]._index, "clbit": inst.clbits[0]._index} for inst in circuit.data if inst.operation.name == 'measure']
+            "gates": [
+                {{
+                    "name": inst.operation.name,
+                    "qubits": [circuit.find_bit(q).index for q in inst.qubits],
+                    "params": [float(p) for p in inst.operation.params],
+                    "layer": idx,
+                }}
+                for idx, inst in enumerate(d for d in circuit.data if d.operation.name != 'measure')
+            ],
+            "measurements": [
+                {{
+                    "qubit": circuit.find_bit(inst.qubits[0]).index,
+                    "clbit": circuit.find_bit(inst.clbits[0]).index,
+                }}
+                for inst in circuit.data
+                if inst.operation.name == 'measure'
+            ],
+            "metadata": {{"framework": "qiskit", "task_id": None}},
         }}
         print(json.dumps({{"circuit": output}}))
     else:
@@ -55,10 +72,10 @@ except Exception as e:
         # Run subprocess with timeout
         # In a real environment, we would use cgroups or runc/docker for proper resource isolation
         result = subprocess.run(
-            ['python', temp_file],
+            [sys.executable, temp_file],
             capture_output=True,
             text=True,
-            timeout=5.0
+            timeout=timeout_seconds,
         )
         
         if result.returncode != 0 and not result.stdout:
@@ -76,7 +93,10 @@ except Exception as e:
             raise PlatformError("sandbox_violation", f"Invalid output from sandbox: {result.stdout}")
             
     except subprocess.TimeoutExpired:
-        raise PlatformError("timeout", "Code execution exceeded the 5-second timeout limit.")
+        raise PlatformError(
+            "timeout",
+            f"Code execution exceeded the {timeout_seconds:g}-second timeout limit.",
+        )
     finally:
         if os.path.exists(temp_file):
             os.remove(temp_file)

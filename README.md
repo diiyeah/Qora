@@ -204,4 +204,22 @@ python scripts/smoke_api.py
 
 Phase 1 is fully complete for Member A. All implementation steps have been documented and the APIs are frozen for Phase 2.
 
+## Phase 3: Adaptive Learning, Platform Services & Evaluation
+
+Phase 3 delivers persistent learner data, authentication, transparent rule-based mastery + BKT tracking, counterfactual misconception detection, simulator-validated challenge generation, analytics, and Experiments 1–4:
+
+- **Auth & SQLite Migrations (`services/api/adaptive/auth.py`, `storage.py`)**: PBKDF2-HMAC-SHA256 password hashing and HS256 bearer session tokens (`/v1/auth/register`, `/v1/auth/login`, `/v1/auth/logout`, `/v1/auth/me`) with versioned SQLite migrations (`users`, `learners`, `learning_sessions`, `concept_mastery`, `challenges`, `attempt_logs`, `misconceptions`, `recommendation_logs`, `ai_interactions`, `workspaces`).
+- **9-Concept Curriculum & Circuit/Code/MCQ Grader (`services/api/adaptive/curriculum.py`, `grader.py`)**: Covers all 9 spec concepts (`qubits_and_states`, `superposition`, `quantum_measurement`, `quantum_gates`, `quantum_circuits`, `entanglement`, `quantum_interference`, `quantum_algorithms`, `circuit_optimization`) and 19 curated tasks across Circuit Builder, sandboxed Qiskit Python code (`services/api/sandbox/execute.py`), and MCQs.
+- **Transparent Rule-Based Mastery + BKT Comparator (`services/api/adaptive/mastery.py`, `bkt.py`)**: Computes 0–100% mastery with auditable `MasteryRuleTrace` rules and a parallel Bayesian Knowledge Tracing (`bkt_mastery`) estimator (`P3-13`).
+- **Execution-Grounded Misconception Detection (`services/api/adaptive/misconceptions.py`)**: Identifies 8 quantum misconceptions using counterfactual circuit tests (CNOT control/target reversal, non-commutative gate order, wire permutation, `partial_trace` entanglement purity, phase vs probability divergence, unoptimized gates) and distractor analysis.
+- **Misconception-Aware Recommender & Challenge Generator (`services/api/adaptive/recommend.py`, `challenges.py`)**: Ranks tasks by mastery tier (`<40%`, `40-60%`, `60-80%`, `>80%`), prerequisites, ZPD difficulty fit, spaced repetition, and repeated misconceptions; synthesizes and deterministically validates challenges with `AerSimulator` (`/v1/learning/challenges/generate`, `/v1/learning/challenges/validate`).
+- **Experiments 1–4 (`services/api/adaptive/evaluation.py`, `scripts/evaluate_baseline.py`)**: Reproducible benchmark suite covering Adaptive Effectiveness (Rule vs BKT vs Static vs Random), Misconception Detection (precision/recall/F1/confusion matrix), Challenge Generation & Simulator Validation, and Recommendation Quality.
+- **Unified Frontend (`frontend/src/app/learning/page.tsx`, `components/LearningAnalytics.tsx`, `auth/*`, `development/page.tsx`)**: Real auth login/signup, Recharts analytics (radar mastery, progression timeline, difficulty bar chart), dynamic challenge generator, Circuit Builder + Code Sandbox toggle, and shared task navigation with Development Lab.
+
+Run Experiments 1–4 from the repository root:
+
+```shell
+python -m uv run --locked python scripts/evaluate_baseline.py
+```
+
 Implementation references: [AerSimulator documentation](https://qiskit.github.io/qiskit-aer/stubs/qiskit_aer.AerSimulator.html), [FastAPI error handling](https://fastapi.tiangolo.com/tutorial/handling-errors/), and [uv Docker integration](https://docs.astral.sh/uv/guides/integration/docker/).

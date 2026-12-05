@@ -4,11 +4,13 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
 from packages.schema.api import ErrorInfo, ErrorResponse, SimulationRequest, SimulationResult
+from services.api.adaptive.router import adaptive_router
 from services.api.errors import PlatformError
 from services.api.simulate import simulate_bell
 from packages.schema.models import Circuit
@@ -18,7 +20,14 @@ from services.api.convert.qiskit import schema_to_qiskit
 app = FastAPI(
     title="Qora Quantum API",
     version="0.1.0",
-    description="Phase 1 quantum backend. Week 1 foundation.",
+    description="Quantum development, simulation, and Phase 3 adaptive learning API.",
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 router = APIRouter()
 
@@ -154,6 +163,8 @@ def convert(request: ConvertRequest) -> dict[str, Any]:
     # Placeholder for other formats
     return {"converted": "Not implemented"}
 
+
+router.include_router(adaptive_router)
 
 app.include_router(router, prefix="/v1")
 app.include_router(router, include_in_schema=False)
