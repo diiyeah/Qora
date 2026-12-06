@@ -12,6 +12,7 @@ export default function SignUp() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [experienceLevel, setExperienceLevel] = useState<ExperienceLevel>('beginner');
+  const [role, setRole] = useState<'learner' | 'instructor'>('learner');
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -26,6 +27,7 @@ export default function SignUp() {
         email: email.trim() || undefined,
         password,
         experience_level: experienceLevel,
+        role,
       });
       saveAuthSession(auth);
       router.push('/learning');
@@ -98,6 +100,17 @@ export default function SignUp() {
               <option value="beginner">Beginner</option>
               <option value="intermediate">Intermediate</option>
               <option value="advanced">Advanced</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-muted mb-1">Account Role</label>
+            <select
+              value={role}
+              onChange={(e) => setRole(e.target.value as 'learner' | 'instructor')}
+              className="w-full bg-background border border-borders rounded-md p-2 text-textMain focus:outline-none focus:border-primary"
+            >
+              <option value="learner">Learner (Student / Researcher)</option>
+              <option value="instructor">Instructor (Course Cohort Analytics)</option>
             </select>
           </div>
           <div>

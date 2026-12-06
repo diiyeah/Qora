@@ -1,39 +1,57 @@
-"""Transparent rule-based recommendation engine built on mastery, attempts, and misconceptions."""
+"""Transparent rule-based recommender suggesting lessons, challenges, revisions, algorithm demos, and hints (Feature E3)."""
 
 from datetime import datetime
 import uuid
 
 from packages.schema.adaptive import (
+    ActivityType,
     AttemptRecord,
     ConceptMasteryState,
+    LessonProgressState,
     MisconceptionDiagnosis,
     RecommendationCategory,
     RecommendationItem,
     RecommendationResponse,
     RecommendationScoreBreakdown,
 )
+from services.api.adaptive.algorithms import ALGORITHMS
 from services.api.adaptive.curriculum import (
     CONCEPTS_BY_ID,
     TASKS,
     InternalTaskSpec,
+    difficulty_to_tier,
     get_downstream_concept_counts,
 )
+from services.api.adaptive.lessons import LESSONS_BY_CONCEPT
 from services.api.adaptive.mastery import (
     RuleBasedMasteryEngine,
     parse_iso_timestamp,
+    recommend_difficulty_tier,
     utc_now_iso,
 )
 
 
 class RuleBasedRecommender:
-    """Prerequisite-aware, ZPD and misconception-guided rule-based task recommender."""
+    """Prerequisite-aware, ZPD and misconception-guided rule-based recommender."""
 
-    STRATEGY_NAME = "rule_based_v2_misconception_aware"
+    STRATEGY_NAME = "rule_based_v3_unified"
 
     def __init__(self, mastery_engine: RuleBasedMasteryEngine | None = None) -> None:
         self.mastery_engine = mastery_engine or RuleBasedMasteryEngine()
         self._downstream_counts = get_downstream_concept_counts()
         self._max_downstream = max(1, max(self._downstream_counts.values(), default=1))
+        self._alg_by_concept = self._map_algorithms_to_concepts()
+
+    def _map_algorithms_to_concepts(self) -> dict[str, str]:
+        mapping: dict[str, str] = {}
+        for alg in ALGORITHMS:
+            if alg.category == "entanglement" and "entanglement" not in mapping:
+                mapping["entanglement"] = alg.algorithm_id
+            elif alg.category in {"algorithms", "variational"} and "quantum_algorithms" not in mapping:
+                mapping["quantum_algorithms"] = alg.algorithm_id
+        mapping.setdefault("circuit_optimization", "qaoa_demo")
+        mapping.setdefault("quantum_interference", "grover_search")
+        return mapping
 
     def recommend(
         self,
@@ -42,6 +60,7 @@ class RuleBasedRecommender:
         mastery_states: list[ConceptMasteryState],
         attempts: list[AttemptRecord],
         misconceptions: list[MisconceptionDiagnosis] | None = None,
+        lesson_progress: dict[str, LessonProgressState] | None = None,
         extra_tasks: list[InternalTaskSpec] | None = None,
         limit: int = 5,
         as_of: str | None = None,
@@ -108,7 +127,6 @@ class RuleBasedRecommender:
             has_repeated_misconception = len(concept_mis) >= 2
             direct_mis_match = target_task_mis.get(summary.task_id)
 
-            # Classify transparent pedagogical category (Feature 4 + Feature 3)
             category: RecommendationCategory
             if (
                 state.consecutive_failures >= 2
@@ -126,11 +144,29 @@ class RuleBasedRecommender:
             else:
                 category = "challenge"
 
+            lesson = LESSONS_BY_CONCEPT.get(cid)
+            lesson_done = (
+                bool(lesson_progress and lesson and lesson_progress.get(lesson.lesson_id) and lesson_progress[lesson.lesson_id].completed)
+                if lesson
+                else True
+            )
+
+            # Determine unified activity type (lesson, challenge, revision, algorithm, hint)
+            activity_type: ActivityType = "challenge"
+            recommended_lesson_id: str | None = lesson.lesson_id if lesson else None
+            recommended_alg_id: str | None = self._alg_by_concept.get(cid)
+            if category == "remediate":
+                activity_type = "hint" if state.consecutive_failures >= 2 else "revision"
+            elif category == "review":
+                activity_type = "revision"
+            elif not lesson_done and decayed_mastery < 0.40 and lesson is not None:
+                activity_type = "lesson"
+            elif category == "challenge" and recommended_alg_id is not None:
+                activity_type = "algorithm"
+
             need_score = round(1.0 - decayed_mastery, 4)
             prereq_readiness = round(min_prereq_mastery if prereqs_met else 0.25 * min_prereq_mastery, 4)
 
-            # ZPD targeting aligned to Section 5 mastery tiers (<40%, 40-60%, 60-80%, >80%),
-            # stepping down difficulty when repeated failed attempts occur.
             if decayed_mastery < 0.40:
                 target_difficulty = 1.0
             elif decayed_mastery < 0.60:
@@ -188,9 +224,13 @@ class RuleBasedRecommender:
             predicted_p = self.mastery_engine.predict_success_probability(
                 decayed_mastery, min_prereq_mastery, summary.difficulty
             )
+            rec_tier = recommend_difficulty_tier(
+                decayed_mastery, state.attempt_count, state.consecutive_failures
+            )
 
             rationale = self._build_rationale(
                 category=category,
+                activity_type=activity_type,
                 concept_name=state.concept_name,
                 decayed_mastery=decayed_mastery,
                 difficulty=summary.difficulty,
@@ -204,11 +244,15 @@ class RuleBasedRecommender:
 
             item = RecommendationItem(
                 rank=0,
+                activity_type=activity_type,
                 task_id=summary.task_id,
+                lesson_id=recommended_lesson_id,
+                algorithm_id=recommended_alg_id,
                 title=summary.title,
                 concept_id=cid,
                 concept_name=state.concept_name,
                 difficulty=summary.difficulty,
+                recommended_difficulty_tier=rec_tier if rec_tier else difficulty_to_tier(summary.difficulty),
                 task_type=summary.task_type,
                 category=category,
                 priority_score=priority_score,
@@ -248,6 +292,7 @@ class RuleBasedRecommender:
         self,
         *,
         category: RecommendationCategory,
+        activity_type: ActivityType,
         concept_name: str,
         decayed_mastery: float,
         difficulty: int,
@@ -262,22 +307,22 @@ class RuleBasedRecommender:
         if category == "remediate":
             if target_mis_title:
                 return (
-                    f"Targeted misconception revision for '{target_mis_title}' on {concept_name} "
-                    f"(mastery {pct}%). Level {difficulty} practice with hints rebuilds the mental model."
+                    f"Targeted {activity_type} for '{target_mis_title}' on {concept_name} "
+                    f"(mastery {pct}%). Level {difficulty} practice with progressive hints rebuilds the mental model."
                 )
             return (
-                f"Remediation priority for {concept_name} (mastery {pct}%, "
-                f"{consecutive_failures} recent failure(s)). Lower-friction Level {difficulty} practice with hints recommended."
+                f"Remediation priority ({activity_type}) for {concept_name} (mastery {pct}%, "
+                f"{consecutive_failures} recent failure(s)). Lower-friction Level {difficulty} practice recommended."
             )
         if category == "review":
             return (
-                f"Spaced-repetition review for {concept_name}: {days_since:.1f} day(s) since last practice "
+                f"Spaced-repetition revision for {concept_name}: {days_since:.1f} day(s) since last practice "
                 f"(effective mastery {pct}%)."
             )
         if category == "advance":
             tier_guidance = (
-                "introductory explanation & scaffold"
-                if pct < 40
+                "structured lesson + Level 1 scaffold"
+                if activity_type == "lesson"
                 else ("guided exercise" if pct < 60 else "intermediate challenge")
             )
             prereq_text = (
@@ -293,7 +338,9 @@ class RuleBasedRecommender:
             return (
                 f"{prereq_text}Advancing {concept_name} (mastery {pct}%) via {tier_guidance} (Level {difficulty}).{unlock_text}"
             )
-        status_note = "advanced consolidation" if not already_passed else "extra reinforcement"
+        status_note = "algorithm demonstration & consolidation" if activity_type == "algorithm" else (
+            "advanced consolidation" if not already_passed else "extra reinforcement"
+        )
         return (
             f"Challenge ({status_note}) on {concept_name} (mastery {pct}%, Level {difficulty})."
         )

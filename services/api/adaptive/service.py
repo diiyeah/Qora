@@ -1,4 +1,4 @@
-"""Application service orchestrating grading, misconception detection, mastery updates, recommendations, and challenge generation."""
+"""Application service orchestrating lessons, grading, hints, misconceptions, mastery, recommendations, and challenges."""
 
 import uuid
 
@@ -8,28 +8,45 @@ from packages.schema.adaptive import (
     AttemptSubmissionResponse,
     ConceptMasteryState,
     DifficultyPerformanceStat,
+    EvaluationFeedback,
+    ExplainCircuitRequest,
+    ExplainCircuitResponse,
     GenerateChallengeRequest,
     GeneratedChallengeRecord,
+    HintRequest,
+    HintResponse,
+    LessonListItem,
+    LessonProgressUpdateRequest,
+    LessonProgressUpdateResponse,
     MasteryHistoryPoint,
     RecommendationResponse,
+    SolutionResponse,
     SubmitAttemptRequest,
+    TutorAskRequest,
+    TutorAskResponse,
 )
+from packages.schema.models import Circuit
 from services.api.adaptive.challenges import generate_validated_challenge
 from services.api.adaptive.curriculum import (
     CONCEPTS_BY_ID,
     TASKS_BY_ID,
     InternalTaskSpec,
 )
-from services.api.adaptive.grader import evaluate_attempt_submission
+from services.api.adaptive.grader import compile_code_to_circuit, evaluate_attempt_submission
+from services.api.adaptive.lessons import LESSONS, LESSONS_BY_ID
 from services.api.adaptive.mastery import RuleBasedMasteryEngine, utc_now_iso
-from services.api.adaptive.misconceptions import detect_misconceptions
+from services.api.adaptive.misconceptions import detect_misconceptions_with_status
 from services.api.adaptive.recommend import RuleBasedRecommender
 from services.api.adaptive.storage import LearnerStorage, _refresh_prerequisites_met
+from services.api.convert.qiskit import schema_to_code
 from services.api.errors import PlatformError
+from services.api.tutor.assistant import answer_tutor_question
+from services.api.tutor.explainer import explain_circuit
+from services.api.tutor.provider import get_llm_provider
 
 
 class AdaptiveLearningService:
-    """Coordinates persistent learner storage, misconception diagnosis, mastery, recommendations, and challenges."""
+    """Coordinates persistent learner storage, lessons, hints, misconception diagnosis, mastery, recommendations, and tutor."""
 
     def __init__(
         self,
@@ -49,6 +66,195 @@ class AdaptiveLearningService:
             return generated
         raise PlatformError("not_found", f"Task '{task_id}' not found.", status_code=404)
 
+    # --- Lessons (Feature Group A1) ---
+
+    def list_lessons_with_progress(self, learner_id: str | None = None) -> list[LessonListItem]:
+        prog_map = self.storage.get_lesson_progress_map(learner_id) if learner_id else {}
+        return [
+            LessonListItem(
+                lesson=lesson.to_public(),
+                progress=prog_map.get(lesson.lesson_id) if learner_id else None,
+            )
+            for lesson in LESSONS
+        ]
+
+    def get_lesson_detail(self, lesson_id: str, learner_id: str | None = None) -> LessonListItem:
+        lesson = LESSONS_BY_ID.get(lesson_id)
+        if lesson is None:
+            raise PlatformError("not_found", f"Lesson '{lesson_id}' not found.", status_code=404)
+        prog = self.storage.get_lesson_progress_map(learner_id).get(lesson_id) if learner_id else None
+        return LessonListItem(lesson=lesson.to_public(), progress=prog)
+
+    def update_lesson_progress(
+        self,
+        lesson_id: str,
+        learner_id: str,
+        request: LessonProgressUpdateRequest,
+    ) -> LessonProgressUpdateResponse:
+        lesson = LESSONS_BY_ID.get(lesson_id)
+        if lesson is None:
+            raise PlatformError("not_found", f"Lesson '{lesson_id}' not found.", status_code=404)
+
+        quiz_feedback: list[dict[str, object]] = []
+        quiz_score: float | None = None
+        if request.quiz_answers is not None and lesson.quiz_questions:
+            correct_cnt = 0
+            for q in lesson.quiz_questions:
+                selected = request.quiz_answers.get(q.question_id)
+                is_ok = selected == q.correct_index
+                if is_ok:
+                    correct_cnt += 1
+                quiz_feedback.append(
+                    {
+                        "question_id": q.question_id,
+                        "passed": is_ok,
+                        "explanation": q.explanation,
+                    }
+                )
+            quiz_score = round(correct_cnt / len(lesson.quiz_questions), 4)
+
+        progress = self.storage.upsert_lesson_progress(
+            learner_id=learner_id,
+            lesson_id=lesson_id,
+            stage=request.stage,
+            quiz_score=quiz_score,
+        )
+
+        mastery_delta = 0.0
+        # Passing a lesson quiz updates concept mastery gently via the rule-based engine
+        if request.stage == "quiz" and quiz_score is not None:
+            states = self.storage.get_concept_mastery_states(learner_id)
+            state_map = {s.concept_id: s for s in states}
+            prior = state_map[lesson.concept_id]
+            passed_quiz = quiz_score >= 0.5
+            now_iso = utc_now_iso()
+            updated_state, trace = self.mastery_engine.update_concept_state(
+                prior,
+                passed=passed_quiz,
+                raw_score=quiz_score,
+                difficulty=1,
+                hints_used=0,
+                concept_weight=0.45,
+                submitted_at=now_iso,
+            )
+            mastery_delta = round(updated_state.mastery_score - prior.mastery_score, 4)
+            state_map[lesson.concept_id] = updated_state
+            all_updated = _refresh_prerequisites_met(
+                [state_map[s.concept_id] for s in states],
+                prereq_threshold=self.mastery_engine.config.prereq_mastery_threshold,
+            )
+            self.storage.record_attempt(
+                learner_id=learner_id,
+                task_id=lesson.lesson_id,
+                primary_concept_id=lesson.concept_id,
+                concept_ids=[lesson.concept_id],
+                submitted_at=now_iso,
+                evaluation=self._lesson_quiz_evaluation(passed_quiz, quiz_score),
+                hints_used=0,
+                duration_seconds=30.0,
+                circuit=None,
+                updated_states=[next(s for s in all_updated if s.concept_id == lesson.concept_id)],
+                mastery_before={lesson.concept_id: prior.mastery_score},
+                mastery_after={lesson.concept_id: updated_state.mastery_score},
+                mastery_traces=[trace],
+                diagnosis_status="passed" if passed_quiz else "insufficient_evidence",
+            )
+
+        return LessonProgressUpdateResponse(
+            progress=progress,
+            quiz_feedback=quiz_feedback,
+            mastery_delta=mastery_delta,
+        )
+
+    def _lesson_quiz_evaluation(self, passed: bool, score: float) -> EvaluationFeedback:
+        return EvaluationFeedback(
+            passed=passed,
+            score=score,
+            max_score=100.0,
+            earned_points=round(score * 100.0, 2),
+            submission_type="assessment",
+            feedback="Lesson knowledge check completed.",
+        )
+
+    # --- Progressive Hints & Gated Solution (Feature Groups B2 & B3) ---
+
+    def request_hint(self, task_id: str, request: HintRequest) -> HintResponse:
+        task = self.resolve_task(task_id)
+        hints = task.summary.hints
+        if not hints:
+            raise PlatformError("not_found", f"No hints configured for '{task_id}'.", status_code=404)
+        idx = min(len(hints), max(1, request.level)) - 1
+        raw_hint = hints[idx]
+
+        provider = get_llm_provider(use_llm=request.use_llm)
+        hint_text, provider_name = provider.enhance_text(
+            system_prompt=(
+                "Rephrase this quantum computing hint clearly for a learner. "
+                "Do NOT invent new gates or reveal a full solution circuit."
+            ),
+            user_prompt=f"Challenge: {task.summary.title} ({task.summary.prompt}) | Hint level {request.level}",
+            deterministic_answer=raw_hint,
+        )
+
+        hints_used_total = request.level
+        if request.learner_id is not None:
+            hints_used_total = self.storage.record_hint_request(
+                learner_id=request.learner_id,
+                task_id=task_id,
+                hint_level=request.level,
+            )
+
+        penalty_pct = round(
+            min(
+                self.mastery_engine.config.max_hint_penalty,
+                hints_used_total * self.mastery_engine.config.hint_penalty_per_hint,
+            )
+            * 100
+        )
+        return HintResponse(
+            task_id=task_id,
+            level=idx + 1,
+            total_levels=len(hints),
+            hint_text=hint_text,
+            hints_used_total=hints_used_total,
+            score_penalty_percent=penalty_pct,
+            provider=provider_name,
+        )
+
+    def reveal_solution(self, task_id: str, learner_id: str | None) -> SolutionResponse:
+        task = self.resolve_task(task_id)
+        # Gate solution access: require prior engagement (2+ attempts or 3 hints or already passed)
+        unlocked = False
+        if learner_id is not None:
+            attempts = [a for a in self.storage.get_attempts(learner_id, limit=500) if a.task_id == task_id]
+            max_hint = self.storage.get_max_hint_level_used(learner_id, task_id)
+            if any(a.passed for a in attempts) or len(attempts) >= 2 or max_hint >= 3:
+                unlocked = True
+        if not unlocked:
+            return SolutionResponse(
+                task_id=task_id,
+                unlocked=False,
+                message="Solution remains locked until you request all 3 progressive hints or submit at least 2 attempts.",
+            )
+
+        ref_circuit = task.verification.reference_circuit
+        probs = (
+            {str(k): float(v) for k, v in task.verification.target_probs_wire.items()}
+            if task.verification.target_probs_wire is not None
+            else None
+        )
+        return SolutionResponse(
+            task_id=task_id,
+            unlocked=True,
+            message="Reference solution unlocked.",
+            solution_circuit=ref_circuit,
+            solution_code=schema_to_code(ref_circuit) if ref_circuit is not None else None,
+            expected_probabilities=probs,
+            explanation=task.verification.solution_explanation,
+        )
+
+    # --- Attempts & Mastery ---
+
     def submit_attempt(
         self,
         learner_id: str,
@@ -60,7 +266,10 @@ class AdaptiveLearningService:
         submitted_at = request.submitted_at or utc_now_iso()
         attempt_id = f"att_{uuid.uuid4().hex[:12]}"
 
-        misconceptions = detect_misconceptions(
+        server_hints = self.storage.get_max_hint_level_used(learner_id, request.task_id)
+        effective_hints = max(request.hints_used, server_hints)
+
+        misconceptions, diagnosis_status = detect_misconceptions_with_status(
             task=task,
             evaluation=evaluation,
             circuit=evaluated_circuit,
@@ -92,9 +301,10 @@ class AdaptiveLearningService:
                 passed=evaluation.passed,
                 raw_score=evaluation.score,
                 difficulty=task.summary.difficulty,
-                hints_used=request.hints_used,
+                hints_used=effective_hints,
                 concept_weight=weight,
                 submitted_at=submitted_at,
+                duration_seconds=request.duration_seconds,
             )
             state_map[cid] = new_state
             mastery_after[cid] = new_state.mastery_score
@@ -116,13 +326,14 @@ class AdaptiveLearningService:
             concept_ids=[cid for cid, _ in affected_weights],
             submitted_at=submitted_at,
             evaluation=evaluation,
-            hints_used=request.hints_used,
+            hints_used=effective_hints,
             duration_seconds=request.duration_seconds,
             circuit=evaluated_circuit,
             updated_states=synced_updated_only,
             mastery_before=mastery_before,
             mastery_after=mastery_after,
             mastery_traces=traces,
+            diagnosis_status=diagnosis_status,
             misconceptions=misconceptions,
         )
 
@@ -133,18 +344,21 @@ class AdaptiveLearningService:
                 provider="deterministic_quantum_counterfactual",
                 prompt_summary=f"task={task.summary.task_id}, attempt={attempt_id}",
                 response_payload={
-                    "misconceptions": [m.model_dump(mode="json") for m in misconceptions]
+                    "diagnosis_status": diagnosis_status,
+                    "misconceptions": [m.model_dump(mode="json") for m in misconceptions],
                 },
             )
 
         attempts = self.storage.get_attempts(learner_id, limit=500)
         active_mis = self.storage.get_misconceptions(learner_id, include_resolved=False)
+        lesson_prog = self.storage.get_lesson_progress_map(learner_id)
         extra_tasks = self.storage.list_generated_tasks(learner_id=learner_id)
         recommendations = self.recommender.recommend(
             learner_id=learner_id,
             mastery_states=all_updated,
             attempts=attempts,
             misconceptions=active_mis,
+            lesson_progress=lesson_prog,
             extra_tasks=extra_tasks,
             limit=5,
             as_of=submitted_at,
@@ -155,6 +369,7 @@ class AdaptiveLearningService:
             attempt=attempt_record,
             updated_mastery=all_updated,
             recommendations=recommendations,
+            diagnosis_status=diagnosis_status,
             detected_misconceptions=misconceptions,
         )
 
@@ -169,12 +384,14 @@ class AdaptiveLearningService:
         states = self.storage.get_concept_mastery_states(learner_id)
         attempts = self.storage.get_attempts(learner_id, limit=500)
         active_mis = self.storage.get_misconceptions(learner_id, include_resolved=False)
+        lesson_prog = self.storage.get_lesson_progress_map(learner_id)
         extra_tasks = self.storage.list_generated_tasks(learner_id=learner_id)
         recommendation = self.recommender.recommend(
             learner_id=learner_id,
             mastery_states=states,
             attempts=attempts,
             misconceptions=active_mis,
+            lesson_progress=lesson_prog,
             extra_tasks=extra_tasks,
             limit=limit,
             as_of=as_of,
@@ -216,19 +433,68 @@ class AdaptiveLearningService:
         )
         return record
 
+    # --- Tutor Service (Feature Group C) ---
+
+    def explain_circuit_request(self, request: ExplainCircuitRequest) -> ExplainCircuitResponse:
+        circuit: Circuit | None = request.circuit
+        if circuit is None and request.code:
+            circuit = compile_code_to_circuit(request.code, task_id=request.task_id)
+        elif circuit is None and request.lesson_id:
+            lesson = LESSONS_BY_ID.get(request.lesson_id)
+            if lesson:
+                circuit = lesson.demo_circuit
+        elif circuit is None and request.task_id:
+            task = self.resolve_task(request.task_id)
+            circuit = task.summary.starter_circuit
+        if circuit is None:
+            raise PlatformError("syntax", "Provide a 'circuit', 'code', 'lesson_id', or 'task_id' with a circuit.")
+        return explain_circuit(circuit, use_llm=request.use_llm)
+
+    def ask_tutor(self, request: TutorAskRequest) -> TutorAskResponse:
+        task = None
+        if request.task_id:
+            try:
+                task = self.resolve_task(request.task_id)
+            except PlatformError:
+                task = None
+
+        states = None
+        misconceptions = None
+        if request.learner_id:
+            try:
+                states = self.storage.get_concept_mastery_states(request.learner_id)
+                misconceptions = self.storage.get_misconceptions(request.learner_id, include_resolved=False)
+            except PlatformError:
+                pass
+
+        resp = answer_tutor_question(
+            request,
+            task=task,
+            learner_states=states,
+            active_misconceptions=misconceptions,
+        )
+        self.storage.log_ai_interaction(
+            learner_id=request.learner_id,
+            interaction_type="tutor_ask",
+            provider=resp.provider,
+            prompt_summary=request.question[:180],
+            response_payload={"detected_issues": resp.detected_issues},
+        )
+        return resp
+
     def get_analytics_dashboard(self, learner_id: str) -> AnalyticsDashboardResponse:
         profile = self.storage.get_learner_profile(learner_id)
         attempts = self.storage.get_attempts(learner_id, limit=500)
         active_mis = self.storage.get_misconceptions(learner_id, include_resolved=False)
+        lesson_prog_map = self.storage.get_lesson_progress_map(learner_id)
         recs = self.get_recommendations(learner_id, limit=5, persist=False)
 
-        # Performance by difficulty 1..4
         diff_buckets: dict[int, list[AttemptRecord]] = {1: [], 2: [], 3: [], 4: []}
         for att in attempts:
             try:
                 diff = self.resolve_task(att.task_id).summary.difficulty
             except PlatformError:
-                diff = 2
+                diff = 1 if att.task_id.startswith("lesson_") else 2
             diff_buckets.setdefault(diff, []).append(att)
 
         perf_by_diff: list[DifficultyPerformanceStat] = []
@@ -247,7 +513,6 @@ class AdaptiveLearningService:
                 )
             )
 
-        # Reconstruct overall mastery timeline across attempts
         running_scores: dict[str, float] = {c_id: 0.0 for c_id in CONCEPTS_BY_ID}
         timeline: list[MasteryHistoryPoint] = []
         for idx, att in enumerate(attempts, start=1):
@@ -286,6 +551,8 @@ class AdaptiveLearningService:
             experience_level=profile.experience_level,
             total_attempts=profile.total_attempts,
             completed_challenges=profile.completed_challenges,
+            completed_lessons=profile.completed_lessons,
+            total_lessons=len(LESSONS),
             overall_accuracy=profile.accuracy,
             overall_mastery_percent=profile.overall_mastery_percent,
             avg_duration_seconds=avg_duration,
@@ -293,6 +560,7 @@ class AdaptiveLearningService:
             strong_concepts=strong,
             weak_concepts=weak,
             concept_mastery=profile.concept_mastery,
+            lesson_progress=list(lesson_prog_map.values()),
             performance_by_difficulty=perf_by_diff,
             mastery_timeline=timeline,
             active_misconceptions=active_mis,

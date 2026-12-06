@@ -17,7 +17,10 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { AnalyticsDashboardResponse } from '@/lib/adaptiveClient';
+import type {
+  AnalyticsDashboardResponse,
+  InstructorAnalyticsResponse,
+} from '@/lib/adaptiveClient';
 
 interface LearningAnalyticsProps {
   analytics: AnalyticsDashboardResponse | null;
@@ -74,7 +77,9 @@ export function LearningAnalytics({ analytics, onPracticeTask }: LearningAnalyti
         </div>
         <div className="bg-background border border-borders rounded p-2.5 text-center">
           <div className="text-lg font-bold text-textMain">{analytics.completed_challenges}</div>
-          <div className="text-[11px] text-muted">Completed</div>
+          <div className="text-[11px] text-muted">
+            Challenges ({analytics.completed_lessons ?? 0}/{analytics.total_lessons ?? 9} lessons)
+          </div>
         </div>
         <div className="bg-background border border-borders rounded p-2.5 text-center">
           <div className="text-lg font-bold text-warning">{analytics.avg_duration_seconds}s</div>
@@ -194,6 +199,29 @@ export function LearningAnalytics({ analytics, onPracticeTask }: LearningAnalyti
         </div>
       </div>
 
+      {/* Structured Lesson Completion Overview */}
+      {analytics.lesson_progress && analytics.lesson_progress.length > 0 && (
+        <div className="bg-background border border-borders rounded p-3 space-y-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-textMain">
+            Structured Lesson Progress ({analytics.completed_lessons ?? 0}/{analytics.total_lessons ?? 9})
+          </h3>
+          <div className="flex flex-wrap gap-1.5">
+            {analytics.lesson_progress.map((lp) => (
+              <span
+                key={lp.lesson_id}
+                className={`text-[10px] px-2 py-0.5 rounded border ${
+                  lp.completed
+                    ? 'bg-success/15 border-success/40 text-success'
+                    : 'bg-panels border-borders text-muted'
+                }`}
+              >
+                {lp.concept_id}: {lp.completed_stages.length}/6
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Active Misconceptions Diagnostic Summary */}
       <div className="bg-background border border-borders rounded p-3 space-y-2">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-warning">
@@ -224,6 +252,92 @@ export function LearningAnalytics({ analytics, onPracticeTask }: LearningAnalyti
               )}
             </div>
           ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function InstructorCohortAnalytics({ data }: { data: InstructorAnalyticsResponse | null }) {
+  if (!data) {
+    return (
+      <div className="text-xs text-muted p-4">
+        Sign in with an instructor or researcher account to view anonymized cohort analytics.
+      </div>
+    );
+  }
+
+  const conceptBars = data.concept_stats.map((c) => ({
+    concept: SHORT_CONCEPT_LABELS[c.concept_id] || c.concept_name,
+    avgMastery: Math.round(c.avg_mastery_percent),
+    mastered: c.mastered_count,
+  }));
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div className="bg-background border border-borders rounded p-2.5 text-center">
+          <div className="text-lg font-bold text-primary">{data.total_learners}</div>
+          <div className="text-[11px] text-muted">Learners</div>
+        </div>
+        <div className="bg-background border border-borders rounded p-2.5 text-center">
+          <div className="text-lg font-bold text-textMain">{data.total_attempts}</div>
+          <div className="text-[11px] text-muted">Total Attempts</div>
+        </div>
+        <div className="bg-background border border-borders rounded p-2.5 text-center">
+          <div className="text-lg font-bold text-success">{Math.round(data.overall_pass_rate * 100)}%</div>
+          <div className="text-[11px] text-muted">Cohort Pass Rate</div>
+        </div>
+        <div className="bg-background border border-borders rounded p-2.5 text-center">
+          <div className="text-lg font-bold text-warning">{Math.round(data.avg_mastery_percent)}%</div>
+          <div className="text-[11px] text-muted">Avg Mastery</div>
+        </div>
+      </div>
+
+      <div className="bg-background border border-borders rounded p-3">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-textMain mb-2">
+          Cohort Concept Mastery Averages
+        </h3>
+        <div className="w-full h-44">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={conceptBars} margin={{ top: 5, right: 12, left: -15, bottom: 5 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#202A35" />
+              <XAxis dataKey="concept" tick={{ fill: '#8B98A7', fontSize: 10 }} />
+              <YAxis domain={[0, 100]} tick={{ fill: '#8B98A7', fontSize: 10 }} />
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: '#111821',
+                  border: '1px solid #202A35',
+                  fontSize: '11px',
+                  color: '#E6EDF3',
+                }}
+              />
+              <Bar dataKey="avgMastery" name="Avg Mastery %" fill="#38bdf8" radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      <div className="bg-background border border-borders rounded p-3 space-y-2">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-warning">
+          Top Cohort Misconceptions
+        </h3>
+        {data.common_misconceptions.length === 0 ? (
+          <p className="text-xs text-muted">No cohort misconceptions recorded yet.</p>
+        ) : (
+          <div className="space-y-1.5 text-xs">
+            {data.common_misconceptions.map((m) => (
+              <div
+                key={m.misconception_code}
+                className="flex items-center justify-between p-2 rounded bg-panels border border-borders"
+              >
+                <span className="text-textMain font-medium">{m.title}</span>
+                <span className="font-mono text-[11px] text-warning">
+                  {m.occurrences} hits ({m.unresolved_count} active)
+                </span>
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </div>

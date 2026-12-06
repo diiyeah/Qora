@@ -11,11 +11,14 @@ from starlette.exceptions import HTTPException
 
 from packages.schema.api import ErrorInfo, ErrorResponse, SimulationRequest, SimulationResult
 from services.api.adaptive.router import adaptive_router
-from services.api.errors import PlatformError
-from services.api.simulate import simulate_bell
-from packages.schema.models import Circuit
 from services.api.analyze.metrics import analyze_circuit
-from services.api.convert.qiskit import schema_to_qiskit
+from services.api.analyze.noise import evaluate_noise_sensitivity
+from services.api.convert.qiskit import qasm_to_schema, schema_to_code, schema_to_qiskit
+from services.api.errors import PlatformError
+from services.api.sandbox.execute import execute_sandboxed_code
+from services.api.simulate import simulate_bell
+from services.api.simulate.runner import simulate_arbitrary_circuit
+from packages.schema.models import Circuit
 
 app = FastAPI(
     title="Qora Quantum API",
@@ -131,37 +134,143 @@ def simulate(request: SimulationRequest) -> SimulationResult:
     return simulate_bell(shots=request.shots, seed=request.seed)
 
 
+class CircuitSimulationRequest(BaseModel):
+    circuit: Circuit
+    backend: str = "aer"
+    shots: int = 1024
+    noise: dict[str, Any] | None = None
+    seed: int | None = None
+    include_per_gate_states: bool = True
+
+
+@router.post(
+    "/simulate/circuit",
+    tags=["simulation"],
+    responses={422: {"model": ErrorResponse}, 500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+)
+def simulate_circuit(request: CircuitSimulationRequest) -> dict[str, Any]:
+    """Run an arbitrary validated Circuit on the selected quantum simulator with Bloch evolution."""
+    return simulate_arbitrary_circuit(
+        request.circuit,
+        backend=request.backend,
+        shots=request.shots,
+        noise=request.noise,
+        seed=request.seed,
+        include_per_gate_states=request.include_per_gate_states,
+    )
+
+
+class SandboxExecuteRequest(BaseModel):
+    code: str
+    framework: str = "qiskit"
+    shots: int = 1024
+    backend: str = "aer"
+
+
+@router.post("/sandbox/execute", tags=["sandbox"])
+def sandbox_execute(request: SandboxExecuteRequest) -> dict[str, Any]:
+    """Execute Qiskit code in the isolated sandbox and simulate the resulting circuit."""
+    raw = execute_sandboxed_code(request.code)
+    gates_raw = raw.get("gates", [])
+    normalized_gates = [
+        {
+            "name": str(g["name"]).lower(),
+            "qubits": list(g["qubits"]),
+            "params": [float(p) for p in g.get("params", [])],
+            "layer": int(g.get("layer", idx)),
+        }
+        for idx, g in enumerate(gates_raw)
+    ]
+    circuit = Circuit.model_validate(
+        {
+            "num_qubits": raw["num_qubits"],
+            "num_clbits": raw["num_clbits"],
+            "gates": normalized_gates,
+            "measurements": raw.get("measurements", []),
+            "metadata": {"framework": request.framework, "task_id": None},
+        }
+    )
+    sim_results = simulate_arbitrary_circuit(
+        circuit,
+        backend=request.backend,
+        shots=request.shots,
+        include_per_gate_states=True,
+    )
+    return {"circuit": circuit.model_dump(mode="json"), "results": sim_results}
+
+
 class AnalyzeRequest(BaseModel):
     circuit: Circuit
+    ideal_counts: dict[str, int] | None = None
+    noisy_counts: dict[str, int] | None = None
+    shots: int = 1024
+
 
 @router.post("/analyze", tags=["analysis"])
 def analyze(request: AnalyzeRequest) -> dict[str, Any]:
-    """Analyze a circuit and return its metrics (Week 5)."""
-    return analyze_circuit(request.circuit)
+    """Analyze a circuit and return its metrics and optional Hellinger noise sensitivity."""
+    result = analyze_circuit(request.circuit)
+    if request.ideal_counts is not None and request.noisy_counts is not None:
+        result["noise_sensitivity"] = evaluate_noise_sensitivity(
+            request.ideal_counts, request.noisy_counts, request.shots
+        )
+    return result
 
 
 class ConvertRequest(BaseModel):
     circuit: Circuit | None = None
     code: str | None = None
+    qasm: str | None = None
     target_format: str
+
 
 @router.post("/convert", tags=["conversion"])
 def convert(request: ConvertRequest) -> dict[str, Any]:
-    """Convert between schema, QASM, and code representations (Week 4)."""
-    if request.target_format == 'qasm':
-        if not request.circuit:
-            raise HTTPException(status_code=400, detail="circuit is required for QASM export")
-        qc = schema_to_qiskit(request.circuit)
-        # Using qasm2 for compatibility if qasm3 is not available
-        try:
-            from qiskit import qasm2
-            qasm_str = qasm2.dumps(qc)
-        except ImportError:
-            qasm_str = qc.qasm()
-        return {"converted": qasm_str}
-    
-    # Placeholder for other formats
-    return {"converted": "Not implemented"}
+    """Convert between Circuit schema, OpenQASM 2.0, and Qiskit Python code."""
+    fmt = request.target_format.lower()
+    if fmt == "qasm":
+        if request.circuit is None and request.code:
+            raw = execute_sandboxed_code(request.code)
+            circuit = Circuit.model_validate(
+                {
+                    "num_qubits": raw["num_qubits"],
+                    "num_clbits": raw["num_clbits"],
+                    "gates": [
+                        {
+                            "name": str(g["name"]).lower(),
+                            "qubits": list(g["qubits"]),
+                            "params": [float(p) for p in g.get("params", [])],
+                            "layer": int(g.get("layer", idx)),
+                        }
+                        for idx, g in enumerate(raw.get("gates", []))
+                    ],
+                    "measurements": raw.get("measurements", []),
+                    "metadata": {"framework": "qiskit", "task_id": None},
+                }
+            )
+        elif request.circuit is not None:
+            circuit = request.circuit
+        else:
+            raise HTTPException(status_code=400, detail="circuit or code is required for QASM export")
+        qc = schema_to_qiskit(circuit)
+        from qiskit import qasm2
+
+        return {"converted": qasm2.dumps(qc)}
+
+    if fmt == "code":
+        if request.circuit is None:
+            raise HTTPException(status_code=400, detail="circuit is required for code export")
+        return {"converted": schema_to_code(request.circuit)}
+
+    if fmt == "schema":
+        if request.qasm:
+            return {"converted": qasm_to_schema(request.qasm).model_dump(mode="json")}
+        if request.code:
+            raw = execute_sandboxed_code(request.code)
+            return {"converted": raw}
+        raise HTTPException(status_code=400, detail="qasm or code is required for schema export")
+
+    raise HTTPException(status_code=400, detail=f"Unsupported target_format '{request.target_format}'")
 
 
 router.include_router(adaptive_router)

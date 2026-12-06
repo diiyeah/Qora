@@ -305,9 +305,34 @@ def test_persistent_flow_code_sandbox_misconceptions_and_challenges(
         assert gen_data["validation"]["simulation_succeeded"] is True
         assert gen_data["validation"]["reference_passed"] is True
 
-        # Learner can immediately submit reference circuit for the generated challenge and resolve misconceptions
+        # Learner cannot inspect reference_circuit directly from public API (B2 Secret Isolation)
         gen_task_id = gen_data["challenge"]["task_id"]
-        gen_ref = gen_data["reference_circuit"]
+        assert "reference_circuit" not in gen_data
+        assert "correct_option_index" not in gen_data["challenge"]
+
+        locked_sol = client.post(
+            f"/v1/learning/challenges/{gen_task_id}/solution",
+            json={"learner_id": "alice-q"},
+        )
+        assert locked_sol.status_code == 200
+        assert locked_sol.json()["unlocked"] is False
+
+        # Unlock progressive hints (levels 1 -> 2 -> 3), then solution becomes available
+        for lvl in (1, 2, 3):
+            h_resp = client.post(
+                f"/v1/learning/challenges/{gen_task_id}/hint",
+                json={"learner_id": "alice-q", "level": lvl, "use_llm": False},
+            )
+            assert h_resp.status_code == 200
+            assert h_resp.json()["level"] == lvl
+
+        unlocked_sol = client.post(
+            f"/v1/learning/challenges/{gen_task_id}/solution",
+            json={"learner_id": "alice-q"},
+        )
+        assert unlocked_sol.status_code == 200
+        assert unlocked_sol.json()["unlocked"] is True
+        gen_ref = unlocked_sol.json()["solution_circuit"]
         gen_submit = client.post(
             "/v1/learners/alice-q/attempts",
             json={

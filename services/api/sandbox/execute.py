@@ -6,7 +6,7 @@ import tempfile
 from typing import Any, cast
 from services.api.errors import PlatformError
 
-def execute_sandboxed_code(code: str, timeout_seconds: float = 20.0) -> dict[str, Any]:
+def execute_sandboxed_code(code: str, timeout_seconds: float = 45.0) -> dict[str, Any]:
     """Execute Python code in an isolated subprocess with strict limits."""
     
     # Pre-parse the code to prevent dangerous imports (basic static analysis)

@@ -1,10 +1,10 @@
-"""Dynamic quantum challenge generator and mandatory deterministic simulator validator (Feature 5)."""
+"""Dynamic quantum challenge generator and mandatory deterministic simulator validator (Feature Group B)."""
 
 import json
 import math
 import os
 import random
-from typing import Any, Literal
+from typing import Any
 from urllib.request import Request, urlopen
 import uuid
 
@@ -17,15 +17,23 @@ from packages.schema.adaptive import (
     ChallengeValidationReport,
     ConceptMasteryState,
     GenerateChallengeRequest,
+    GeneratedChallengePublicRecord,
     GeneratedChallengeRecord,
     MisconceptionDiagnosis,
     TaskSpecSummary,
+    TestCaseSummary,
     ValidateChallengeRequest,
 )
 from packages.schema.models import Circuit
-from services.api.adaptive.curriculum import CONCEPTS_BY_ID, InternalTaskSpec, TaskVerificationSpec
+from services.api.adaptive.curriculum import (
+    CONCEPTS_BY_ID,
+    InternalTaskSpec,
+    TaskVerificationSpec,
+    TestCaseSpec,
+    difficulty_to_tier,
+)
 from services.api.adaptive.grader import grade_circuit_submission
-from services.api.adaptive.mastery import utc_now_iso
+from services.api.adaptive.mastery import recommend_difficulty_tier, utc_now_iso
 from services.api.convert.qiskit import schema_to_qiskit
 from services.api.errors import PlatformError
 
@@ -239,13 +247,13 @@ def _select_concept_and_difficulty(
     if request.difficulty is not None:
         difficulty = request.difficulty
     elif state_match is not None:
-        if state_match.mastery_score < 0.40:
-            difficulty = 1
-        elif state_match.mastery_score < 0.65:
-            difficulty = 2
-        elif state_match.mastery_score < 0.85:
-            difficulty = 3
-        else:
+        tier = recommend_difficulty_tier(
+            state_match.mastery_score,
+            state_match.attempt_count,
+            state_match.consecutive_failures,
+        )
+        difficulty = {"beginner": 1, "intermediate": 2, "advanced": 3}[tier]
+        if state_match.mastery_score >= 0.85:
             difficulty = 4
     else:
         difficulty = 1
@@ -268,7 +276,7 @@ def _maybe_generate_via_llm(
             {
                 "role": "system",
                 "content": (
-                    "Return JSON with keys: title, prompt, hints (list[str]), "
+                    "Return JSON with keys: title, prompt, hints (list[str] of 3 progressive hints), "
                     "reference_circuit (Qora Circuit JSON), starter_circuit (Qora Circuit JSON), "
                     "target_probs_wire (dict[str, float])."
                 ),
@@ -294,6 +302,52 @@ def _maybe_generate_via_llm(
         return None
 
 
+def _build_test_cases(
+    *,
+    vis_name: str,
+    vis_desc: str,
+    hid_name: str,
+    hid_desc: str,
+    target_probs: dict[str, float] | None,
+    target_state: dict[str, complex] | None,
+    require_entangled: bool = False,
+) -> tuple[TestCaseSpec, ...]:
+    cases: list[TestCaseSpec] = []
+    if target_probs is not None:
+        cases.append(
+            TestCaseSpec(
+                case_id="vis_1",
+                name=vis_name,
+                visibility="visible",
+                description=vis_desc,
+                target_probs_wire=target_probs,
+            )
+        )
+    if target_state is not None:
+        cases.append(
+            TestCaseSpec(
+                case_id="hid_1",
+                name=hid_name,
+                visibility="hidden",
+                description=hid_desc,
+                target_state_wire=target_state,
+                require_entangled=require_entangled,
+            )
+        )
+    elif target_probs is not None:
+        cases.append(
+            TestCaseSpec(
+                case_id="hid_1",
+                name=hid_name,
+                visibility="hidden",
+                description=hid_desc,
+                target_probs_wire=target_probs,
+                max_tvd=0.01,
+            )
+        )
+    return tuple(cases)
+
+
 def _synthesize_template_challenge(
     *,
     concept_id: str,
@@ -302,15 +356,14 @@ def _synthesize_template_challenge(
     rng: random.Random,
     task_id: str,
 ) -> tuple[InternalTaskSpec, Circuit | None, int | None]:
-    """Deterministically synthesize a grounded quantum challenge for any of the 9 concepts."""
+    """Deterministically synthesize a grounded quantum challenge with 3 progressive hints and visible/hidden tests."""
     chosen_category: ChallengeCategory = category or (
-        "debugging" if difficulty == 2 and rng.random() < 0.35 else (
-            "optimization" if concept_id == "circuit_optimization" else "circuit_construction"
-        )
+        "debugging"
+        if difficulty == 2 and rng.random() < 0.35
+        else ("optimization" if concept_id == "circuit_optimization" else "circuit_construction")
     )
 
     if chosen_category in {"mcq", "conceptual"}:
-        # Exact Born-rule probability / gate effect MCQ verified against Qiskit math
         theta_choices = [
             ("pi/2", 0.5, 0.5),
             ("pi/3", 0.75, 0.25),
@@ -323,15 +376,21 @@ def _synthesize_template_challenge(
             concept_id=concept_id,
             secondary_concepts=[],
             difficulty=difficulty,
+            difficulty_tier=difficulty_to_tier(difficulty),
             task_type="assessment",
             category=chosen_category,
             prompt=(
                 f"A single qubit starts in |0> and undergoes RY({theta_label}). "
                 f"What are the measurement probabilities P(0) and P(1) in the Z basis?"
             ),
+            expected_behavior="Identify exact Born probabilities cos^2(theta/2) and sin^2(theta/2).",
+            evaluation_criteria=["Correct Born probability option"],
+            max_score=100.0,
+            hint_count=3,
             hints=[
-                "Use RY(theta)|0> = cos(theta/2)|0> + sin(theta/2)|1>.",
-                "Square each amplitude: P(0) = cos^2(theta/2), P(1) = sin^2(theta/2).",
+                "Write RY(theta)|0> in terms of cos(theta/2) and sin(theta/2).",
+                f"Evaluate cos({theta_label}/2) and sin({theta_label}/2).",
+                "Square both amplitudes to obtain P(0) and P(1).",
             ],
             estimated_minutes=3,
             assessment_options=[
@@ -350,6 +409,74 @@ def _synthesize_template_challenge(
         )
         return InternalTaskSpec(summary=summary, verification=ver), None, 0
 
+    def _finish_circuit_task(
+        *,
+        title: str,
+        secondary: list[str],
+        prompt: str,
+        expected_behavior: str,
+        criteria: list[str],
+        hints: list[str],
+        starter: Circuit,
+        ref: Circuit,
+        target_sv: dict[str, complex] | None,
+        target_probs: dict[str, float] | None,
+        req_gates: tuple[str, ...] = (),
+        forbid_gates: tuple[str, ...] = (),
+        max_gates: int | None = None,
+        max_depth: int | None = None,
+        require_entangled: bool = False,
+        explanation: str,
+    ) -> tuple[InternalTaskSpec, Circuit, None]:
+        t_cases = _build_test_cases(
+            vis_name="Expected Measurement Distribution",
+            vis_desc=expected_behavior,
+            hid_name="Hidden Statevector & Constraints",
+            hid_desc="Server-side phase, fidelity, and structural checks.",
+            target_probs=target_probs,
+            target_state=target_sv,
+            require_entangled=require_entangled,
+        )
+        summary = TaskSpecSummary(
+            task_id=task_id,
+            title=title,
+            concept_id=concept_id,
+            secondary_concepts=secondary,
+            difficulty=difficulty,
+            difficulty_tier=difficulty_to_tier(difficulty),
+            task_type="circuit",
+            category=chosen_category,
+            prompt=prompt,
+            expected_behavior=expected_behavior,
+            evaluation_criteria=criteria,
+            visible_test_cases=[
+                TestCaseSummary(case_id=tc.case_id, name=tc.name, visibility="visible", description=tc.description)
+                for tc in t_cases
+                if tc.visibility == "visible"
+            ],
+            hidden_test_count=sum(1 for tc in t_cases if tc.visibility == "hidden"),
+            max_score=100.0,
+            hint_count=len(hints),
+            hints=hints,
+            estimated_minutes=5,
+            starter_circuit=starter,
+            source="template_generated",
+        )
+        ver = TaskVerificationSpec(
+            target_state_wire=target_sv,
+            target_probs_wire=target_probs,
+            num_qubits=ref.num_qubits,
+            require_measurement=True,
+            required_gates=req_gates,
+            forbidden_gates=forbid_gates,
+            max_gates=max_gates,
+            max_depth=max_depth,
+            reference_circuit=ref,
+            test_cases=t_cases,
+            solution_explanation=explanation,
+        )
+        return InternalTaskSpec(summary=summary, verification=ver), ref, None
+
     if concept_id == "qubits_and_states":
         target_bits = rng.choice(["10", "01", "11"])
         gates: list[tuple[str, list[int], list[float], int]] = []
@@ -357,73 +484,53 @@ def _synthesize_template_challenge(
             gates.append(("x", [0], [], 0))
         if target_bits[1] == "1":
             gates.append(("x", [1], [], 0))
-        starter = _make_circuit(2, 2, [], [(0, 0), (1, 1)], task_id)
-        ref = _make_circuit(2, 2, gates, [(0, 0), (1, 1)], task_id)
-        summary = TaskSpecSummary(
-            task_id=task_id,
+        return _finish_circuit_task(
             title=f"Prepare 2-Qubit Basis State |{target_bits}>",
-            concept_id=concept_id,
-            secondary_concepts=["quantum_measurement"],
-            difficulty=difficulty,
-            task_type="circuit",
-            category=chosen_category,
+            secondary=["quantum_measurement"],
             prompt=f"Prepare the 2-qubit basis state |{target_bits}> (with q[0] as the left bit) and measure both qubits.",
+            expected_behavior=f"100% probability of measuring '{target_bits}'.",
+            criteria=["2 qubits", "Exact basis state fidelity >= 0.99", "Both qubits measured"],
             hints=[
-                f"Apply X on wire q[0] if the left bit is 1, and on q[1] if the right bit is 1.",
-                "Ensure both qubits are measured into c[0] and c[1].",
+                "Pauli-X flips a qubit between |0> and |1>.",
+                "Remember q[0] is the leftmost bit and q[1] is the rightmost bit.",
+                f"Apply X on every wire whose target bit in '{target_bits}' is 1, then measure both wires.",
             ],
-            estimated_minutes=3,
-            starter_circuit=starter,
-            source="template_generated",
+            starter=_make_circuit(2, 2, [], [(0, 0), (1, 1)], task_id),
+            ref=_make_circuit(2, 2, gates, [(0, 0), (1, 1)], task_id),
+            target_sv={target_bits: 1.0},
+            target_probs={target_bits: 1.0},
+            req_gates=("x",),
+            explanation=f"Applying X gates matching |{target_bits}> maps |00> directly to |{target_bits}>.",
         )
-        ver = TaskVerificationSpec(
-            target_state_wire={target_bits: 1.0},
-            target_probs_wire={target_bits: 1.0},
-            num_qubits=2,
-            require_measurement=True,
-            required_gates=("x",),
-            solution_explanation=f"Applying X gates matching |{target_bits}> maps |00> directly to |{target_bits}>.",
-        )
-        return InternalTaskSpec(summary=summary, verification=ver), ref, None
 
     if concept_id == "superposition":
         use_minus = difficulty >= 2
-        target_state = {"0": _INV_SQRT2, "1": -_INV_SQRT2 if use_minus else _INV_SQRT2}
+        target_state: dict[str, complex] = {"0": _INV_SQRT2, "1": -_INV_SQRT2 if use_minus else _INV_SQRT2}
         ref_gates: list[tuple[str, list[int], list[float], int]] = (
             [("x", [0], [], 0), ("h", [0], [], 1)] if use_minus else [("h", [0], [], 0)]
         )
         starter_gates: list[tuple[str, list[int], list[float], int]] = (
             [("h", [0], [], 0), ("x", [0], [], 1)] if chosen_category == "debugging" and use_minus else []
         )
-        ref = _make_circuit(1, 1, ref_gates, [(0, 0)], task_id)
-        starter = _make_circuit(1, 1, starter_gates, [(0, 0)], task_id)
         label = "|->" if use_minus else "|+>"
-        summary = TaskSpecSummary(
-            task_id=task_id,
+        return _finish_circuit_task(
             title=f"Synthesize Superposition State {label}",
-            concept_id=concept_id,
-            secondary_concepts=[],
-            difficulty=difficulty,
-            task_type="circuit",
-            category=chosen_category,
+            secondary=[],
             prompt=f"Build a 1-qubit circuit preparing {label} and measure q[0] -> c[0].",
+            expected_behavior=f"Equal 50/50 split in state {label}.",
+            criteria=["1 qubit", f"State fidelity with {label} >= 0.99"],
             hints=[
+                "Consider how the Hadamard gate acts on |0> versus |1>.",
                 "H|0> = |+> and H|1> = |->.",
-                "Check gate order carefully: X then H produces |->.",
+                "Place X(0) before H(0) if preparing |->; otherwise use H(0) alone.",
             ],
-            estimated_minutes=4,
-            starter_circuit=starter,
-            source="template_generated",
+            starter=_make_circuit(1, 1, starter_gates, [(0, 0)], task_id),
+            ref=_make_circuit(1, 1, ref_gates, [(0, 0)], task_id),
+            target_sv=target_state,
+            target_probs={"0": 0.5, "1": 0.5},
+            req_gates=("h",),
+            explanation=f"Executing the Hadamard preparation produces {label} with balanced 50/50 probabilities.",
         )
-        ver = TaskVerificationSpec(
-            target_state_wire=target_state,
-            target_probs_wire={"0": 0.5, "1": 0.5},
-            num_qubits=1,
-            require_measurement=True,
-            required_gates=("h",),
-            solution_explanation=f"Executing the Hadamard preparation produces {label} with balanced 50/50 probabilities.",
-        )
-        return InternalTaskSpec(summary=summary, verification=ver), ref, None
 
     if concept_id in {"quantum_measurement", "quantum_gates"}:
         angle_opts = [
@@ -431,67 +538,47 @@ def _synthesize_template_challenge(
             (math.pi / 3.0, 0.75, 0.25, "pi/3 (~1.047)"),
         ]
         theta, p0, p1, theta_desc = rng.choice(angle_opts)
-        ref = _make_circuit(1, 1, [("ry", [0], [theta], 0)], [(0, 0)], task_id)
-        starter = _make_circuit(1, 1, [], [(0, 0)], task_id)
-        summary = TaskSpecSummary(
-            task_id=task_id,
+        return _finish_circuit_task(
             title=f"Target Born Probabilities P(0)={p0:.2f}, P(1)={p1:.2f}",
-            concept_id=concept_id,
-            secondary_concepts=["superposition"],
-            difficulty=max(2, difficulty),
-            task_type="circuit",
-            category="probability",
+            secondary=["superposition"],
             prompt=f"Use an RY rotation on q[0] so measuring produces P(0)={p0:.2f} and P(1)={p1:.2f}. Measure q[0] -> c[0].",
+            expected_behavior=f"P(0)={p0:.2f} and P(1)={p1:.2f}.",
+            criteria=["Uses RY gate", "Distribution TVD <= 0.01"],
             hints=[
-                "RY(theta)|0> has P(0)=cos^2(theta/2) and P(1)=sin^2(theta/2).",
-                f"Try angle theta = {theta_desc} radians.",
+                "Use a parameterized Y-axis rotation gate (RY).",
+                "RY(theta)|0> yields P(0)=cos^2(theta/2) and P(1)=sin^2(theta/2).",
+                f"Apply RY({theta_desc}) on q[0] and measure q[0] -> c[0].",
             ],
-            estimated_minutes=5,
-            starter_circuit=starter,
-            source="template_generated",
+            starter=_make_circuit(1, 1, [], [(0, 0)], task_id),
+            ref=_make_circuit(1, 1, [("ry", [0], [theta], 0)], [(0, 0)], task_id),
+            target_sv=None,
+            target_probs={"0": p0, "1": p1},
+            req_gates=("ry",),
+            explanation=f"RY({theta_desc}) achieves exact Born probabilities ({p0:.2f}, {p1:.2f}).",
         )
-        ver = TaskVerificationSpec(
-            target_probs_wire={"0": p0, "1": p1},
-            num_qubits=1,
-            require_measurement=True,
-            required_gates=("ry",),
-            solution_explanation=f"RY({theta_desc}) achieves exact Born probabilities ({p0:.2f}, {p1:.2f}).",
-        )
-        return InternalTaskSpec(summary=summary, verification=ver), ref, None
 
     if concept_id == "quantum_circuits":
-        # Debugging challenge with reversed CX control/target
-        ref = _make_circuit(2, 2, [("x", [0], [], 0), ("cx", [0, 1], [], 1)], [(0, 0), (1, 1)], task_id)
-        buggy = _make_circuit(2, 2, [("x", [0], [], 0), ("cx", [1, 0], [], 1)], [(0, 0), (1, 1)], task_id)
-        summary = TaskSpecSummary(
-            task_id=task_id,
+        return _finish_circuit_task(
             title="Repair Reversed CNOT Wiring",
-            concept_id=concept_id,
-            secondary_concepts=["quantum_gates"],
-            difficulty=difficulty,
-            task_type="circuit",
-            category="debugging",
+            secondary=["quantum_gates"],
             prompt=(
                 "The starter circuit prepares q[0]=1 via X(0) and then runs CX(1, 0), which accidentally uses q[1]=0 as control! "
                 "Fix the circuit to prepare |11>."
             ),
+            expected_behavior="100% probability of measuring '11'.",
+            criteria=["Uses CX gate", "State fidelity with |11> >= 0.99"],
             hints=[
-                "Because q[1]=0, CX(1, 0) never fires.",
-                "Replace CX(1, 0) with CX(0, 1) so q[0] controls q[1].",
+                "Inspect which wire acts as the control in CX(1, 0).",
+                "Because q[1] starts in |0>, CX(1, 0) never activates.",
+                "Keep X(0) at layer 0 and replace CX(1, 0) with CX(0, 1) at layer 1.",
             ],
-            estimated_minutes=4,
-            starter_circuit=buggy,
-            source="template_generated",
+            starter=_make_circuit(2, 2, [("x", [0], [], 0), ("cx", [1, 0], [], 1)], [(0, 0), (1, 1)], task_id),
+            ref=_make_circuit(2, 2, [("x", [0], [], 0), ("cx", [0, 1], [], 1)], [(0, 0), (1, 1)], task_id),
+            target_sv={"11": 1.0},
+            target_probs={"11": 1.0},
+            req_gates=("cx",),
+            explanation="Setting q[0] as control and q[1] as target flips q[1] to produce |11>.",
         )
-        ver = TaskVerificationSpec(
-            target_state_wire={"11": 1.0},
-            target_probs_wire={"11": 1.0},
-            num_qubits=2,
-            require_measurement=True,
-            required_gates=("cx",),
-            solution_explanation="Setting q[0] as control and q[1] as target flips q[1] to produce |11>.",
-        )
-        return InternalTaskSpec(summary=summary, verification=ver), ref, None
 
     if concept_id == "entanglement":
         bell_variants: list[
@@ -510,132 +597,114 @@ def _synthesize_template_challenge(
         starter_g: list[tuple[str, list[int], list[float], int]] = (
             [("cx", [0, 1], [], 0), ("h", [0], [], 1)] if chosen_category == "debugging" and name_b == "Phi+" else []
         )
-        ref = _make_circuit(2, 2, ref_g, [(0, 0), (1, 1)], task_id)
-        starter = _make_circuit(2, 2, starter_g, [(0, 0), (1, 1)], task_id)
-        summary = TaskSpecSummary(
-            task_id=task_id,
+        return _finish_circuit_task(
             title=f"Construct Entangled Bell State |{name_b}>",
-            concept_id=concept_id,
-            secondary_concepts=["superposition", "quantum_circuits"],
-            difficulty=max(2, difficulty),
-            task_type="circuit",
-            category=chosen_category,
+            secondary=["superposition", "quantum_circuits"],
             prompt=f"Create the Bell state |{name_b}> on 2 qubits and measure both qubits.",
+            expected_behavior=f"Maximally entangled Bell state |{name_b}>.",
+            criteria=["Uses H and CX", "State fidelity >= 0.99", "Non-separable reduced state"],
             hints=[
-                "Start by placing control q[0] in superposition (|+> or |->).",
-                "Entangle with CX(0, 1), and apply X(1) if anti-correlated outcomes (01/10) are needed.",
+                "Start by placing the control qubit q[0] in superposition.",
+                "Use H (and X before H if a minus phase is required) on q[0].",
+                "Apply CX(0, 1) after preparing control superposition, plus X(1) if outcomes should be anti-correlated.",
             ],
-            estimated_minutes=5,
-            starter_circuit=starter,
-            source="template_generated",
+            starter=_make_circuit(2, 2, starter_g, [(0, 0), (1, 1)], task_id),
+            ref=_make_circuit(2, 2, ref_g, [(0, 0), (1, 1)], task_id),
+            target_sv=target_sv,
+            target_probs=target_p,
+            req_gates=("h", "cx"),
+            require_entangled=True,
+            explanation=f"Preparing the control superposition before CX(0, 1) generates |{name_b}>.",
         )
-        ver = TaskVerificationSpec(
-            target_state_wire=target_sv,
-            target_probs_wire=target_p,
-            num_qubits=2,
-            require_measurement=True,
-            required_gates=("h", "cx"),
-            solution_explanation=f"Preparing the control superposition before CX(0, 1) generates |{name_b}>.",
-        )
-        return InternalTaskSpec(summary=summary, verification=ver), ref, None
 
     if concept_id == "quantum_interference":
-        ref = _make_circuit(1, 1, [("h", [0], [], 0), ("z", [0], [], 1), ("h", [0], [], 2)], [(0, 0)], task_id)
-        starter = _make_circuit(1, 1, [("h", [0], [], 0)], [(0, 0)], task_id)
-        summary = TaskSpecSummary(
-            task_id=task_id,
+        return _finish_circuit_task(
             title="Synthesize Phase-Flip Interference Circuit",
-            concept_id=concept_id,
-            secondary_concepts=["superposition"],
-            difficulty=max(2, difficulty),
-            task_type="circuit",
-            category="gate_exercise",
+            secondary=["superposition"],
             prompt="Transform |0> to |1> using interference (H and Z gates only; X gate is forbidden) and measure q[0].",
+            expected_behavior="P(1) = 1.0 using H and Z without Pauli-X.",
+            criteria=["Uses H and Z", "Forbidden gate 'x' absent", "Max depth <= 4"],
             hints=[
-                "Use Z in the Hadamard basis: H -> Z -> H.",
-                "Do not place an X gate.",
+                "Remember the identity H Z H = X.",
+                "First apply H to create |+>, then apply Z to flip relative phase to |->.",
+                "Finish with a second H gate to interfere |-> into |1>.",
             ],
-            estimated_minutes=5,
-            starter_circuit=starter,
-            source="template_generated",
+            starter=_make_circuit(1, 1, [("h", [0], [], 0)], [(0, 0)], task_id),
+            ref=_make_circuit(1, 1, [("h", [0], [], 0), ("z", [0], [], 1), ("h", [0], [], 2)], [(0, 0)], task_id),
+            target_sv={"1": 1.0},
+            target_probs={"1": 1.0},
+            req_gates=("h", "z"),
+            forbid_gates=("x",),
+            max_depth=4,
+            explanation="HZH implements X purely through phase interference.",
         )
-        ver = TaskVerificationSpec(
-            target_state_wire={"1": 1.0},
-            target_probs_wire={"1": 1.0},
-            num_qubits=1,
-            require_measurement=True,
-            required_gates=("h", "z"),
-            forbidden_gates=("x",),
-            solution_explanation="HZH implements X purely through phase interference.",
-        )
-        return InternalTaskSpec(summary=summary, verification=ver), ref, None
 
     if concept_id == "quantum_algorithms":
-        ref = _make_circuit(
-            3, 3, [("x", [0], [], 0), ("h", [0], [], 1), ("cx", [0, 1], [], 2), ("cx", [0, 2], [], 3)], [(0, 0), (1, 1), (2, 2)], task_id
-        )
-        starter = _make_circuit(3, 3, [], [(0, 0), (1, 1), (2, 2)], task_id)
-        summary = TaskSpecSummary(
-            task_id=task_id,
+        target_sv_ghz: dict[str, complex] = {"000": _INV_SQRT2, "111": -_INV_SQRT2}
+        return _finish_circuit_task(
             title="Build Anti-Phase 3-Qubit GHZ- State",
-            concept_id=concept_id,
-            secondary_concepts=["entanglement"],
-            difficulty=max(3, difficulty),
-            task_type="circuit",
-            category="algorithm",
+            secondary=["entanglement"],
             prompt="Prepare the 3-qubit state (|000> - |111>)/sqrt(2) and measure all 3 qubits.",
+            expected_behavior="50% |000>, 50% |111> with negative relative phase.",
+            criteria=["3 qubits", "Uses H and CX", "Entangled GHZ- fidelity >= 0.99"],
             hints=[
-                "Start q[0] in |-> (X then H) before cascading CX(0, 1) and CX(0, 2).",
-                "Verify both |000> and |111> carry opposite phase signs.",
+                "Start q[0] in |-> rather than |+> so the entangled pair inherits a negative phase.",
+                "Apply X(0) followed by H(0) to prepare |->.",
+                "Cascade CX(0, 1) and CX(0, 2) to entangle all three qubits.",
             ],
-            estimated_minutes=6,
-            starter_circuit=starter,
-            source="template_generated",
+            starter=_make_circuit(3, 3, [], [(0, 0), (1, 1), (2, 2)], task_id),
+            ref=_make_circuit(
+                3, 3, [("x", [0], [], 0), ("h", [0], [], 1), ("cx", [0, 1], [], 2), ("cx", [0, 2], [], 3)], [(0, 0), (1, 1), (2, 2)], task_id
+            ),
+            target_sv=target_sv_ghz,
+            target_probs={"000": 0.5, "111": 0.5},
+            req_gates=("h", "cx"),
+            require_entangled=True,
+            explanation="Initializing q[0] in |-> before CX(0,1) and CX(0,2) produces (|000> - |111>)/sqrt(2).",
         )
-        ver = TaskVerificationSpec(
-            target_state_wire={"000": _INV_SQRT2, "111": -_INV_SQRT2},
-            target_probs_wire={"000": 0.5, "111": 0.5},
-            num_qubits=3,
-            require_measurement=True,
-            required_gates=("h", "cx"),
-            solution_explanation="Initializing q[0] in |-> before CX(0,1) and CX(0,2) produces (|000> - |111>)/sqrt(2).",
-        )
-        return InternalTaskSpec(summary=summary, verification=ver), ref, None
 
     # circuit_optimization
-    ref = _make_circuit(1, 1, [("h", [0], [], 0)], [(0, 0)], task_id)
-    bloated = _make_circuit(
-        1, 1, [("z", [0], [], 0), ("z", [0], [], 1), ("h", [0], [], 2), ("x", [0], [], 3), ("x", [0], [], 4)], [(0, 0)], task_id
-    )
-    summary = TaskSpecSummary(
-        task_id=task_id,
+    target_sv_plus: dict[str, complex] = {"0": _INV_SQRT2, "1": _INV_SQRT2}
+    return _finish_circuit_task(
         title="Compress Redundant Single-Qubit Gates",
-        concept_id="circuit_optimization",
-        secondary_concepts=["quantum_circuits"],
-        difficulty=max(2, difficulty),
-        task_type="circuit",
-        category="optimization",
+        secondary=["quantum_circuits"],
         prompt=(
             "Simplify the bloated circuit (Z-Z-H-X-X on q[0]) into an equivalent circuit preparing |+> "
-            "using at most 2 gates (ideally 1 gate)."
+            "using at most 2 gates and depth <= 2."
         ),
+        expected_behavior="Equivalent |+> state with <= 2 gates and depth <= 2.",
+        criteria=["Max 2 gates", "Max depth 2", "State fidelity with |+> >= 0.99"],
         hints=[
-            "Z*Z = I and X*X = I cancel directly; note X|+> = |+>!",
-            "You can reduce the entire 5-gate sequence down to a single H(0) gate.",
+            "Adjacent inverse pairs satisfy Z^2 = I and X^2 = I.",
+            "Remove both redundant Z gates before H and both redundant X gates after H.",
+            "Keep only a single H(0) gate and measurement q[0] -> c[0].",
         ],
-        estimated_minutes=4,
-        starter_circuit=bloated,
-        source="template_generated",
-    )
-    ver = TaskVerificationSpec(
-        target_state_wire={"0": _INV_SQRT2, "1": _INV_SQRT2},
-        target_probs_wire={"0": 0.5, "1": 0.5},
-        num_qubits=1,
-        require_measurement=True,
+        starter=_make_circuit(
+            1, 1, [("z", [0], [], 0), ("z", [0], [], 1), ("h", [0], [], 2), ("x", [0], [], 3), ("x", [0], [], 4)], [(0, 0)], task_id
+        ),
+        ref=_make_circuit(1, 1, [("h", [0], [], 0)], [(0, 0)], task_id),
+        target_sv=target_sv_plus,
+        target_probs={"0": 0.5, "1": 0.5},
         max_gates=2,
-        solution_explanation="Canceling Z^2=I and removing X on eigenstate |+> reduces 5 gates to H(0).",
+        max_depth=2,
+        explanation="Canceling Z^2=I and X^2=I reduces 5 gates down to H(0).",
     )
-    return InternalTaskSpec(summary=summary, verification=ver), ref, None
+
+
+def to_public_challenge_record(record: GeneratedChallengeRecord) -> GeneratedChallengePublicRecord:
+    """Strip server-only reference solutions and hints before returning challenge to frontend clients."""
+    public_summary = record.challenge.model_copy(
+        update={
+            "hints": [],
+            "hint_count": record.challenge.hint_count or len(record.challenge.hints),
+        }
+    )
+    return GeneratedChallengePublicRecord(
+        challenge=public_summary,
+        validation=record.validation,
+        created_for_learner_id=record.created_for_learner_id,
+        created_at=record.created_at,
+    )
 
 
 def generate_validated_challenge(
@@ -644,7 +713,7 @@ def generate_validated_challenge(
     learner_states: list[ConceptMasteryState] | None = None,
     misconceptions: list[MisconceptionDiagnosis] | None = None,
 ) -> tuple[GeneratedChallengeRecord, InternalTaskSpec, str]:
-    """Generate and deterministically validate a personalized challenge (returns record, internal spec, provider)."""
+    """Generate and deterministically validate a personalized challenge (returns internal record, spec, provider)."""
     concept_id, difficulty = _select_concept_and_difficulty(request, learner_states, misconceptions)
     seed = request.seed if request.seed is not None else random.randint(0, 2**31 - 1)
     rng = random.Random(seed)
@@ -670,16 +739,24 @@ def generate_validated_challenge(
                 else None
             )
             probs = llm_candidate.get("target_probs_wire")
+            hints = [str(h) for h in llm_candidate.get("hints", [])][:3]
+            while len(hints) < 3:
+                hints.append("Check qubit states, gate ordering, and explicit measurements.")
             summary = TaskSpecSummary(
                 task_id=task_id,
                 title=str(llm_candidate["title"]),
                 concept_id=concept_id,
                 secondary_concepts=[],
                 difficulty=difficulty,
+                difficulty_tier=difficulty_to_tier(difficulty),
                 task_type="circuit",
                 category=request.category or "circuit_construction",
                 prompt=str(llm_candidate["prompt"]),
-                hints=[str(h) for h in llm_candidate.get("hints", [])],
+                expected_behavior="Match validated probability distribution.",
+                evaluation_criteria=["Schema valid", "Aer simulator distribution match"],
+                max_score=100.0,
+                hint_count=len(hints),
+                hints=hints,
                 starter_circuit=starter_c,
                 source="llm_generated",
                 validated=False,
@@ -688,6 +765,7 @@ def generate_validated_challenge(
                 target_probs_wire={str(k): float(v) for k, v in probs.items()} if isinstance(probs, dict) else None,
                 num_qubits=ref_c.num_qubits,
                 require_measurement=len(ref_c.measurements) > 0,
+                reference_circuit=ref_c,
                 solution_explanation="Validated LLM-generated quantum circuit challenge.",
             )
             candidate_task = InternalTaskSpec(summary=summary, verification=ver)
@@ -758,10 +836,12 @@ def validate_custom_challenge_request(req: ValidateChallengeRequest) -> Challeng
         concept_id=req.concept_id,
         secondary_concepts=[],
         difficulty=req.difficulty,
+        difficulty_tier=difficulty_to_tier(req.difficulty),
         task_type=req.task_type,
         category=req.category,
         prompt=req.prompt,
         hints=req.hints,
+        hint_count=len(req.hints),
         starter_circuit=req.starter_circuit,
         assessment_options=req.assessment_options,
         source="llm_generated",
@@ -776,7 +856,9 @@ def validate_custom_challenge_request(req: ValidateChallengeRequest) -> Challeng
         forbidden_gates=tuple(g.lower() for g in req.forbidden_gates),
         max_gates=req.max_gates,
         max_cnots=req.max_cnots,
+        max_depth=req.max_depth,
         correct_option_index=req.correct_option_index,
+        reference_circuit=req.reference_circuit,
         solution_explanation="Custom challenge validation.",
     )
     return validate_generated_challenge(

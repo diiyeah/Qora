@@ -1,7 +1,6 @@
-"""SQLite persistence layer with versioned migrations for auth, learner profiles, mastery, misconceptions, challenges, and AI logs."""
+"""SQLite persistence layer with versioned migrations (v1-v3) for QORA Phase 3."""
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -13,15 +12,19 @@ from packages.schema.adaptive import (
     AttemptRecord,
     AuthResponse,
     AuthUserInfo,
-    ChallengeCategory,
-    ChallengeValidationReport,
+    CohortConceptStat,
+    CohortMisconceptionStat,
     ConceptMasteryState,
     CreateLearnerRequest,
+    DiagnosisStatus,
     EvaluationFeedback,
     ExperienceLevel,
     GeneratedChallengeRecord,
+    InstructorAnalyticsResponse,
     LearnerProfileResponse,
     LearnerSummary,
+    LessonProgressState,
+    LessonStage,
     LoginRequest,
     MasteryRuleBreakdown,
     MasteryRuleTrace,
@@ -34,7 +37,7 @@ from packages.schema.adaptive import (
     WorkspaceCreateRequest,
     WorkspaceRecord,
 )
-from packages.schema.models import Circuit
+from packages.schema.models import Circuit, Gate
 from services.api.adaptive.auth import (
     create_access_token,
     decode_access_token,
@@ -46,8 +49,14 @@ from services.api.adaptive.curriculum import (
     CONCEPTS_BY_ID,
     InternalTaskSpec,
     TaskVerificationSpec,
+    TestCaseSpec,
 )
-from services.api.adaptive.mastery import status_display_label, utc_now_iso
+from services.api.adaptive.lessons import LESSONS, LESSONS_BY_ID
+from services.api.adaptive.mastery import (
+    recommend_difficulty_tier,
+    status_display_label,
+    utc_now_iso,
+)
 from services.api.errors import PlatformError
 
 DEFAULT_DB_PATH = Path("data/qora.db")
@@ -70,7 +79,7 @@ def _refresh_prerequisites_met(
 
 
 class LearnerStorage:
-    """Persistent SQLite storage with explicit schema migrations for Phase 3."""
+    """Persistent SQLite storage with explicit schema migrations (v1-v3)."""
 
     def __init__(self, db_path: str | Path | None = None) -> None:
         self.db_path = str(db_path) if db_path is not None else get_db_path()
@@ -293,6 +302,48 @@ class LearnerStorage:
                     ("v2_auth_misconceptions_challenges_bkt", utc_now_iso()),
                 )
 
+            if "v3_lessons_hints_hidden_tests" not in applied:
+                att_cols = {
+                    str(r["name"])
+                    for r in conn.execute("PRAGMA table_info(attempt_logs)").fetchall()
+                }
+                if "diagnosis_status" not in att_cols:
+                    conn.execute(
+                        "ALTER TABLE attempt_logs ADD COLUMN diagnosis_status TEXT NOT NULL DEFAULT 'passed'"
+                    )
+
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS lesson_progress (
+                        learner_id TEXT NOT NULL,
+                        lesson_id TEXT NOT NULL,
+                        concept_id TEXT NOT NULL,
+                        completed_stages_json TEXT NOT NULL,
+                        quiz_score REAL,
+                        completed INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (learner_id, lesson_id),
+                        FOREIGN KEY (learner_id) REFERENCES learners(learner_id) ON DELETE CASCADE
+                    );
+
+                    CREATE TABLE IF NOT EXISTS hint_usage_logs (
+                        hint_log_id TEXT PRIMARY KEY,
+                        learner_id TEXT NOT NULL,
+                        task_id TEXT NOT NULL,
+                        hint_level INTEGER NOT NULL,
+                        requested_at TEXT NOT NULL,
+                        FOREIGN KEY (learner_id) REFERENCES learners(learner_id) ON DELETE CASCADE
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_hint_usage_learner_task
+                        ON hint_usage_logs (learner_id, task_id);
+                    """
+                )
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    ("v3_lessons_hints_hidden_tests", utc_now_iso()),
+                )
+
     def _insert_learner_rows(
         self,
         conn: sqlite3.Connection,
@@ -380,15 +431,15 @@ class LearnerStorage:
             conn.execute(
                 """
                 INSERT INTO users (user_id, username, email, password_hash, role, learner_id, created_at, last_login_at)
-                VALUES (?, ?, ?, ?, 'learner', ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (user_id, request.username, request.email, pw_hash, learner_id, now, now),
+                (user_id, request.username, request.email, pw_hash, request.role, learner_id, now, now),
             )
             token, expires_at = create_access_token(
                 session_id=session_id,
                 user_id=user_id,
                 learner_id=learner_id,
-                role="learner",
+                role=request.role,
             )
             conn.execute(
                 """
@@ -403,7 +454,7 @@ class LearnerStorage:
             user_id=user_id,
             username=request.username,
             email=request.email,
-            role="learner",
+            role=request.role,
             learner_id=learner_id,
             created_at=now,
             last_login_at=now,
@@ -428,7 +479,7 @@ class LearnerStorage:
 
             user_id = str(row["user_id"])
             learner_id = str(row["learner_id"])
-            role = cast(Literal["learner", "researcher", "admin"], str(row["role"]))
+            role = cast(Literal["learner", "instructor", "researcher", "admin"], str(row["role"]))
             token, expires_at = create_access_token(
                 session_id=session_id,
                 user_id=user_id,
@@ -479,7 +530,7 @@ class LearnerStorage:
             user_id=str(row["user_id"]),
             username=str(row["username"]),
             email=cast(str | None, row["email"]),
-            role=cast(Literal["learner", "researcher", "admin"], str(row["role"])),
+            role=cast(Literal["learner", "instructor", "researcher", "admin"], str(row["role"])),
             learner_id=str(row["learner_id"]),
             created_at=str(row["created_at"]),
             last_login_at=cast(str | None, row["last_login_at"]),
@@ -510,6 +561,7 @@ class LearnerStorage:
                        COALESCE(SUM(CASE WHEN cm.status = 'mastered' THEN 1 ELSE 0 END), 0) AS mastered_concepts,
                        (SELECT COUNT(*) FROM attempt_logs al WHERE al.learner_id = l.learner_id) AS total_attempts,
                        (SELECT COUNT(DISTINCT al.task_id) FROM attempt_logs al WHERE al.learner_id = l.learner_id AND al.passed = 1) AS completed_challenges,
+                       (SELECT COUNT(*) FROM lesson_progress lp WHERE lp.learner_id = l.learner_id AND lp.completed = 1) AS completed_lessons,
                        (SELECT COALESCE(AVG(al.passed), 0.0) FROM attempt_logs al WHERE al.learner_id = l.learner_id) AS accuracy
                 FROM learners l
                 LEFT JOIN concept_mastery cm ON l.learner_id = cm.learner_id
@@ -530,6 +582,7 @@ class LearnerStorage:
                 total_concepts=total_concepts,
                 total_attempts=int(r["total_attempts"]),
                 completed_challenges=int(r["completed_challenges"]),
+                completed_lessons=int(r["completed_lessons"]),
                 accuracy=round(float(r["accuracy"]), 4),
                 created_at=str(r["created_at"]),
                 updated_at=str(r["updated_at"]),
@@ -551,6 +604,19 @@ class LearnerStorage:
                 (learner_id,),
             ).fetchall()
             row_by_id = {str(r["concept_id"]): r for r in rows}
+
+            dur_rows = conn.execute(
+                """
+                SELECT primary_concept_id, AVG(duration_seconds) AS avg_dur, SUM(hints_used) AS sum_hints
+                FROM attempt_logs WHERE learner_id = ?
+                GROUP BY primary_concept_id
+                """,
+                (learner_id,),
+            ).fetchall()
+            dur_by_concept = {
+                str(r["primary_concept_id"]): (float(r["avg_dur"] or 0.0), int(r["sum_hints"] or 0))
+                for r in dur_rows
+            }
 
             for concept in CONCEPTS:
                 if concept.concept_id not in row_by_id:
@@ -583,6 +649,15 @@ class LearnerStorage:
             )
             m_score = float(row["mastery_score"])
             att_count = int(row["attempt_count"])
+            consec_fail = int(row["consecutive_failures"])
+            avg_dur, sum_hints = dur_by_concept.get(concept.concept_id, (0.0, 0))
+            rec_tier = recommend_difficulty_tier(
+                m_score,
+                att_count,
+                consec_fail,
+                avg_duration_seconds=avg_dur,
+                recent_hints=sum_hints,
+            )
             states.append(
                 ConceptMasteryState(
                     concept_id=concept.concept_id,
@@ -599,7 +674,8 @@ class LearnerStorage:
                     attempt_count=att_count,
                     success_count=int(row["success_count"]),
                     consecutive_successes=int(row["consecutive_successes"]),
-                    consecutive_failures=int(row["consecutive_failures"]),
+                    consecutive_failures=consec_fail,
+                    recommended_difficulty_tier=rec_tier,
                     last_practiced_at=cast(str | None, row["last_practiced_at"]),
                     updated_at=str(row["updated_at"]),
                     rule_breakdown=breakdown,
@@ -626,6 +702,10 @@ class LearnerStorage:
                 """,
                 (learner_id,),
             ).fetchone()
+            lesson_cnt_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM lesson_progress WHERE learner_id = ? AND completed = 1",
+                (learner_id,),
+            ).fetchone()
         states = self.get_concept_mastery_states(learner_id)
         overall_mastery = round(sum(s.mastery_score for s in states) / max(1, len(states)), 4)
         mastered_count = sum(1 for s in states if s.status == "mastered")
@@ -641,6 +721,7 @@ class LearnerStorage:
             total_concepts=len(CONCEPTS_BY_ID),
             total_attempts=int(stats["cnt"]) if stats else 0,
             completed_challenges=int(stats["completed"]) if stats else 0,
+            completed_lessons=int(lesson_cnt_row["cnt"]) if lesson_cnt_row else 0,
             accuracy=round(float(stats["acc"]), 4) if stats else 0.0,
             total_time_seconds=round(float(stats["total_time"]), 2) if stats else 0.0,
             total_hints_used=int(stats["total_hints"]) if stats else 0,
@@ -648,6 +729,131 @@ class LearnerStorage:
             updated_at=str(row["updated_at"]),
             concept_mastery=states,
         )
+
+    # --- Lesson Progress & Progressive Hint Logs ---
+
+    def get_lesson_progress_map(self, learner_id: str) -> dict[str, LessonProgressState]:
+        with self._connect() as conn:
+            learner_row = conn.execute(
+                "SELECT learner_id FROM learners WHERE learner_id = ?",
+                (learner_id,),
+            ).fetchone()
+            if learner_row is None:
+                raise PlatformError("not_found", f"Learner '{learner_id}' not found.", status_code=404)
+            rows = conn.execute(
+                "SELECT * FROM lesson_progress WHERE learner_id = ?",
+                (learner_id,),
+            ).fetchall()
+        row_by_lid = {str(r["lesson_id"]): r for r in rows}
+        out: dict[str, LessonProgressState] = {}
+        for lesson in LESSONS:
+            r = row_by_lid.get(lesson.lesson_id)
+            if r is None:
+                out[lesson.lesson_id] = LessonProgressState(
+                    lesson_id=lesson.lesson_id,
+                    concept_id=lesson.concept_id,
+                    title=lesson.title,
+                    difficulty_tier=lesson.difficulty_tier,
+                )
+            else:
+                stages = cast(list[LessonStage], json.loads(str(r["completed_stages_json"])))
+                out[lesson.lesson_id] = LessonProgressState(
+                    lesson_id=lesson.lesson_id,
+                    concept_id=lesson.concept_id,
+                    title=lesson.title,
+                    difficulty_tier=lesson.difficulty_tier,
+                    completed_stages=stages,
+                    quiz_score=cast(float | None, r["quiz_score"]),
+                    completed=bool(r["completed"]),
+                    updated_at=str(r["updated_at"]),
+                )
+        return out
+
+    def upsert_lesson_progress(
+        self,
+        *,
+        learner_id: str,
+        lesson_id: str,
+        stage: LessonStage,
+        quiz_score: float | None,
+    ) -> LessonProgressState:
+        lesson = LESSONS_BY_ID.get(lesson_id)
+        if lesson is None:
+            raise PlatformError("not_found", f"Lesson '{lesson_id}' not found.", status_code=404)
+        now = utc_now_iso()
+        existing_map = self.get_lesson_progress_map(learner_id)
+        cur = existing_map[lesson_id]
+        stages = list(cur.completed_stages)
+        if stage not in stages:
+            stages.append(stage)
+        final_quiz = quiz_score if quiz_score is not None else cur.quiz_score
+        all_required = {"explanation", "math", "visualization", "circuit", "quiz"}
+        completed = bool(cur.completed or all_required.issubset(set(stages)) or stage == "practice")
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO lesson_progress (
+                    learner_id, lesson_id, concept_id, completed_stages_json, quiz_score, completed, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (learner_id, lesson_id) DO UPDATE SET
+                    completed_stages_json = excluded.completed_stages_json,
+                    quiz_score = excluded.quiz_score,
+                    completed = excluded.completed,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    learner_id,
+                    lesson_id,
+                    lesson.concept_id,
+                    json.dumps(stages),
+                    final_quiz,
+                    1 if completed else 0,
+                    now,
+                ),
+            )
+            conn.execute("UPDATE learners SET updated_at = ? WHERE learner_id = ?", (now, learner_id))
+
+        return LessonProgressState(
+            lesson_id=lesson_id,
+            concept_id=lesson.concept_id,
+            title=lesson.title,
+            difficulty_tier=lesson.difficulty_tier,
+            completed_stages=stages,
+            quiz_score=final_quiz,
+            completed=completed,
+            updated_at=now,
+        )
+
+    def record_hint_request(self, *, learner_id: str, task_id: str, hint_level: int) -> int:
+        now = utc_now_iso()
+        with self._connect() as conn:
+            exists = conn.execute(
+                "SELECT learner_id FROM learners WHERE learner_id = ?",
+                (learner_id,),
+            ).fetchone()
+            if exists is None:
+                raise PlatformError("not_found", f"Learner '{learner_id}' not found.", status_code=404)
+            conn.execute(
+                """
+                INSERT INTO hint_usage_logs (hint_log_id, learner_id, task_id, hint_level, requested_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (f"hnt_{uuid.uuid4().hex[:12]}", learner_id, task_id, hint_level, now),
+            )
+            row = conn.execute(
+                "SELECT MAX(hint_level) AS max_lvl, COUNT(*) AS cnt FROM hint_usage_logs WHERE learner_id = ? AND task_id = ?",
+                (learner_id, task_id),
+            ).fetchone()
+        return int(max(row["max_lvl"] or 0, row["cnt"] or 0)) if row else hint_level
+
+    def get_max_hint_level_used(self, learner_id: str, task_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(hint_level), 0) AS max_lvl FROM hint_usage_logs WHERE learner_id = ? AND task_id = ?",
+                (learner_id, task_id),
+            ).fetchone()
+        return int(row["max_lvl"]) if row else 0
 
     def record_attempt(
         self,
@@ -666,6 +872,7 @@ class LearnerStorage:
         mastery_before: dict[str, float],
         mastery_after: dict[str, float],
         mastery_traces: list[MasteryRuleTrace],
+        diagnosis_status: DiagnosisStatus = "passed",
         misconceptions: list[MisconceptionDiagnosis] | None = None,
     ) -> AttemptRecord:
         att_id = attempt_id or f"att_{uuid.uuid4().hex[:12]}"
@@ -680,8 +887,9 @@ class LearnerStorage:
                 INSERT INTO attempt_logs (
                     attempt_id, learner_id, task_id, primary_concept_id, concept_ids_json,
                     submitted_at, passed, score, hints_used, duration_seconds, submission_type,
-                    circuit_json, evaluation_json, mastery_before_json, mastery_after_json, mastery_traces_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    circuit_json, evaluation_json, mastery_before_json, mastery_after_json,
+                    mastery_traces_json, diagnosis_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     att_id,
@@ -700,6 +908,7 @@ class LearnerStorage:
                     json.dumps(mastery_before),
                     json.dumps(mastery_after),
                     traces_json,
+                    diagnosis_status,
                 ),
             )
             for state in updated_states:
@@ -790,6 +999,7 @@ class LearnerStorage:
             mastery_before=mastery_before,
             mastery_after=mastery_after,
             mastery_traces=mastery_traces,
+            diagnosis_status=diagnosis_status,
             misconceptions=mis_list,
         )
 
@@ -832,6 +1042,12 @@ class LearnerStorage:
                 if sub_raw == "circuit"
                 else ("code" if sub_raw == "code" else "assessment")
             )
+            diag_raw = str(row["diagnosis_status"]) if "diagnosis_status" in row.keys() else ("passed" if bool(row["passed"]) else "insufficient_evidence")
+            diag_status: DiagnosisStatus = (
+                "passed"
+                if diag_raw == "passed"
+                else ("confirmed_misconception" if diag_raw == "confirmed_misconception" else "insufficient_evidence")
+            )
             records.append(
                 AttemptRecord(
                     attempt_id=aid,
@@ -849,6 +1065,7 @@ class LearnerStorage:
                     mastery_before=cast(dict[str, float], json.loads(str(row["mastery_before_json"]))),
                     mastery_after=cast(dict[str, float], json.loads(str(row["mastery_after_json"]))),
                     mastery_traces=[MasteryRuleTrace.model_validate(item) for item in traces_raw],
+                    diagnosis_status=diag_status,
                     misconceptions=mis_by_attempt.get(aid, []),
                 )
             )
@@ -910,7 +1127,7 @@ class LearnerStorage:
                 if ver.target_state_wire is not None
                 else None
             ),
-            "target_probs_wire": ver.target_probs_wire,
+            "target_probs_wire": dict(ver.target_probs_wire) if ver.target_probs_wire is not None else None,
             "num_qubits": ver.num_qubits,
             "require_measurement": ver.require_measurement,
             "required_gates": list(ver.required_gates),
@@ -922,6 +1139,29 @@ class LearnerStorage:
             "correct_option_index": ver.correct_option_index,
             "distractor_misconceptions": [list(pair) for pair in ver.distractor_misconceptions],
             "solution_explanation": ver.solution_explanation,
+            "reference_circuit": (
+                ver.reference_circuit.model_dump(mode="json") if ver.reference_circuit is not None else None
+            ),
+            "test_cases": [
+                {
+                    "case_id": tc.case_id,
+                    "name": tc.name,
+                    "visibility": tc.visibility,
+                    "description": tc.description,
+                    "initial_gates": [g.model_dump(mode="json") for g in tc.initial_gates],
+                    "target_state_wire": (
+                        {k: [float(v.real), float(v.imag)] for k, v in tc.target_state_wire.items()}
+                        if tc.target_state_wire is not None
+                        else None
+                    ),
+                    "target_probs_wire": dict(tc.target_probs_wire) if tc.target_probs_wire is not None else None,
+                    "min_fidelity": tc.min_fidelity,
+                    "max_tvd": tc.max_tvd,
+                    "require_entangled": tc.require_entangled,
+                    "weight": tc.weight,
+                }
+                for tc in ver.test_cases
+            ],
         }
         with self._connect() as conn:
             conn.execute(
@@ -953,19 +1193,23 @@ class LearnerStorage:
     def get_generated_task(self, task_id: str) -> InternalTaskSpec | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT summary_json, verification_json FROM challenges WHERE challenge_id = ?",
+                "SELECT summary_json, reference_circuit_json, verification_json FROM challenges WHERE challenge_id = ?",
                 (task_id,),
             ).fetchone()
         if row is None:
             return None
-        return self._deserialize_internal_task(str(row["summary_json"]), str(row["verification_json"]))
+        return self._deserialize_internal_task(
+            str(row["summary_json"]),
+            str(row["verification_json"]),
+            cast(str | None, row["reference_circuit_json"]),
+        )
 
     def list_generated_tasks(self, learner_id: str | None = None) -> list[InternalTaskSpec]:
         with self._connect() as conn:
             if learner_id is not None:
                 rows = conn.execute(
                     """
-                    SELECT summary_json, verification_json FROM challenges
+                    SELECT summary_json, reference_circuit_json, verification_json FROM challenges
                     WHERE created_for_learner_id IS NULL OR created_for_learner_id = ?
                     ORDER BY created_at DESC
                     """,
@@ -973,14 +1217,23 @@ class LearnerStorage:
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT summary_json, verification_json FROM challenges ORDER BY created_at DESC"
+                    "SELECT summary_json, reference_circuit_json, verification_json FROM challenges ORDER BY created_at DESC"
                 ).fetchall()
         return [
-            self._deserialize_internal_task(str(r["summary_json"]), str(r["verification_json"]))
+            self._deserialize_internal_task(
+                str(r["summary_json"]),
+                str(r["verification_json"]),
+                cast(str | None, r["reference_circuit_json"]),
+            )
             for r in rows
         ]
 
-    def _deserialize_internal_task(self, summary_json: str, verification_json: str) -> InternalTaskSpec:
+    def _deserialize_internal_task(
+        self,
+        summary_json: str,
+        verification_json: str,
+        reference_circuit_json: str | None = None,
+    ) -> InternalTaskSpec:
         summary = TaskSpecSummary.model_validate_json(summary_json)
         ver_raw = json.loads(verification_json)
         sv_raw = ver_raw.get("target_state_wire")
@@ -989,6 +1242,35 @@ class LearnerStorage:
             if isinstance(sv_raw, dict)
             else None
         )
+        ref_circuit: Circuit | None = None
+        if reference_circuit_json:
+            ref_circuit = Circuit.model_validate_json(reference_circuit_json)
+        elif ver_raw.get("reference_circuit"):
+            ref_circuit = Circuit.model_validate(ver_raw["reference_circuit"])
+
+        test_cases: list[TestCaseSpec] = []
+        for tc_raw in ver_raw.get("test_cases", []):
+            tc_sv = tc_raw.get("target_state_wire")
+            test_cases.append(
+                TestCaseSpec(
+                    case_id=str(tc_raw["case_id"]),
+                    name=str(tc_raw["name"]),
+                    visibility="visible" if tc_raw.get("visibility") == "visible" else "hidden",
+                    description=str(tc_raw.get("description", "")),
+                    initial_gates=tuple(Gate.model_validate(g) for g in tc_raw.get("initial_gates", [])),
+                    target_state_wire=(
+                        {str(k): complex(float(v[0]), float(v[1])) for k, v in tc_sv.items()}
+                        if isinstance(tc_sv, dict)
+                        else None
+                    ),
+                    target_probs_wire=tc_raw.get("target_probs_wire"),
+                    min_fidelity=float(tc_raw.get("min_fidelity", 0.99)),
+                    max_tvd=float(tc_raw.get("max_tvd", 0.02)),
+                    require_entangled=bool(tc_raw.get("require_entangled", False)),
+                    weight=float(tc_raw.get("weight", 1.0)),
+                )
+            )
+
         ver = TaskVerificationSpec(
             target_state_wire=target_state,
             target_probs_wire=ver_raw.get("target_probs_wire"),
@@ -1005,6 +1287,8 @@ class LearnerStorage:
                 (int(p[0]), str(p[1])) for p in ver_raw.get("distractor_misconceptions", [])
             ),
             solution_explanation=str(ver_raw.get("solution_explanation", "")),
+            reference_circuit=ref_circuit,
+            test_cases=tuple(test_cases),
         )
         return InternalTaskSpec(summary=summary, verification=ver)
 
@@ -1084,6 +1368,100 @@ class LearnerStorage:
                 )
             )
         return results
+
+    def get_instructor_analytics(self) -> InstructorAnalyticsResponse:
+        """Privacy-preserving cohort aggregation across learners (no emails, passwords, or PII)."""
+        with self._connect() as conn:
+            total_learners_row = conn.execute("SELECT COUNT(*) AS cnt FROM learners").fetchone()
+            total_learners = int(total_learners_row["cnt"]) if total_learners_row else 0
+
+            att_summary = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(AVG(passed), 0.0) AS pass_rate FROM attempt_logs"
+            ).fetchone()
+            total_attempts = int(att_summary["cnt"]) if att_summary else 0
+            overall_pass_rate = round(float(att_summary["pass_rate"]), 4) if att_summary else 0.0
+
+            cm_rows = conn.execute(
+                """
+                SELECT concept_id, AVG(mastery_score) AS avg_m,
+                       SUM(CASE WHEN status = 'mastered' THEN 1 ELSE 0 END) AS mast_cnt,
+                       COUNT(*) AS learner_cnt
+                FROM concept_mastery
+                GROUP BY concept_id
+                """
+            ).fetchall()
+            cm_by_cid = {str(r["concept_id"]): r for r in cm_rows}
+
+            mis_rows = conn.execute(
+                """
+                SELECT misconception_code, title, COUNT(*) AS total_cnt,
+                       SUM(CASE WHEN resolved = 0 THEN 1 ELSE 0 END) AS unresolved_cnt
+                FROM misconceptions
+                GROUP BY misconception_code, title
+                ORDER BY total_cnt DESC
+                LIMIT 10
+                """
+            ).fetchall()
+
+            chal_rows = conn.execute(
+                """
+                SELECT task_id, COUNT(*) AS attempts, SUM(passed) AS passed_cnt,
+                       COALESCE(AVG(passed), 0.0) AS pass_rate
+                FROM attempt_logs
+                GROUP BY task_id
+                ORDER BY attempts DESC
+                LIMIT 15
+                """
+            ).fetchall()
+
+        concept_stats: list[CohortConceptStat] = []
+        for concept in CONCEPTS:
+            r = cm_by_cid.get(concept.concept_id)
+            avg_pct = round(float(r["avg_m"]) * 100.0, 2) if r else 0.0
+            concept_stats.append(
+                CohortConceptStat(
+                    concept_id=concept.concept_id,
+                    concept_name=concept.name,
+                    avg_mastery_percent=avg_pct,
+                    mastered_count=int(r["mast_cnt"]) if r else 0,
+                    learner_count=int(r["learner_cnt"]) if r else 0,
+                )
+            )
+
+        avg_mastery_pct = (
+            round(sum(cs.avg_mastery_percent for cs in concept_stats) / max(1, len(concept_stats)), 2)
+            if total_learners > 0
+            else 0.0
+        )
+
+        common_misconceptions = [
+            CohortMisconceptionStat(
+                misconception_code=str(r["misconception_code"]),
+                title=str(r["title"]),
+                occurrences=int(r["total_cnt"]),
+                unresolved_count=int(r["unresolved_cnt"]),
+            )
+            for r in mis_rows
+        ]
+        challenge_pass_rates = [
+            {
+                "task_id": str(r["task_id"]),
+                "attempts": int(r["attempts"]),
+                "passed": int(r["passed_cnt"]),
+                "pass_rate": round(float(r["pass_rate"]), 4),
+            }
+            for r in chal_rows
+        ]
+
+        return InstructorAnalyticsResponse(
+            total_learners=total_learners,
+            total_attempts=total_attempts,
+            overall_pass_rate=overall_pass_rate,
+            avg_mastery_percent=avg_mastery_pct,
+            concept_stats=concept_stats,
+            common_misconceptions=common_misconceptions,
+            challenge_pass_rates=challenge_pass_rates,
+        )
 
     def create_workspace(self, request: WorkspaceCreateRequest) -> WorkspaceRecord:
         workspace_id = f"ws_{uuid.uuid4().hex[:12]}"

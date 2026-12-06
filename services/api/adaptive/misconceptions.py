@@ -1,13 +1,18 @@
-"""Execution-grounded quantum misconception detection engine (Phase 3 Feature 3)."""
+"""Execution-grounded quantum misconception detection across 9 categories + insufficient-evidence handling (Feature Group D)."""
 
 from dataclasses import dataclass
+import math
 from typing import Any
 import uuid
 
 import numpy as np
 from qiskit.quantum_info import Statevector, partial_trace
 
-from packages.schema.adaptive import EvaluationFeedback, MisconceptionDiagnosis
+from packages.schema.adaptive import (
+    DiagnosisStatus,
+    EvaluationFeedback,
+    MisconceptionDiagnosis,
+)
 from packages.schema.models import Circuit, Gate
 from services.api.adaptive.curriculum import InternalTaskSpec
 from services.api.adaptive.grader import (
@@ -31,7 +36,7 @@ MISCONCEPTION_CATALOG: dict[str, MisconceptionTemplate] = {
     "superposition_as_classical_state": MisconceptionTemplate(
         code="superposition_as_classical_state",
         concept_id="superposition",
-        title="Treating Superposition as a Classical Basis State",
+        title="1. Superposition Misunderstanding (Classical Basis State)",
         description="Preparing or treating a qubit in a deterministic computational basis state (|0> or |1>) instead of a coherent superposition.",
         corrective_explanation=(
             "A Hadamard gate places a qubit into |+> = (|0> + |1>)/sqrt(2), a coherent linear combination "
@@ -43,11 +48,11 @@ MISCONCEPTION_CATALOG: dict[str, MisconceptionTemplate] = {
     "measurement_determinism_fallacy": MisconceptionTemplate(
         code="measurement_determinism_fallacy",
         concept_id="quantum_measurement",
-        title="Assuming Deterministic Measurement or Omitting Readout",
-        description="Omitting measurement operations or expecting superposition measurements to yield a fixed guaranteed outcome.",
+        title="2. Measurement Misunderstanding (Deterministic Assumption / Missing Readout)",
+        description="Omitting measurement operations or assuming superposition measurement guarantees a single fixed outcome.",
         corrective_explanation=(
             "Quantum measurement projects a superposition onto a classical bit probabilistically according to |alpha|^2 and |beta|^2, "
-            "and circuits must explicitly measure qubits into classical bits to record outcomes."
+            "and circuits must explicitly measure qubits into classical bits."
         ),
         recommended_action="Complete the superposition measurement exercise and verify explicit qubit-to-clbit readout.",
         recommended_task_id="task_measure_superposition_code",
@@ -55,7 +60,7 @@ MISCONCEPTION_CATALOG: dict[str, MisconceptionTemplate] = {
     "missing_entanglement_product_state": MisconceptionTemplate(
         code="missing_entanglement_product_state",
         concept_id="entanglement",
-        title="Unentangled Product State / Independence Assumption",
+        title="3. Entanglement Misunderstanding (Product-State Independence)",
         description="Building separable single-qubit superpositions without active two-qubit entanglement, leaving qubit reduced states pure.",
         corrective_explanation=(
             "Applying H to individual qubits without an active controlled gate (such as CX with a superposed control) "
@@ -64,10 +69,22 @@ MISCONCEPTION_CATALOG: dict[str, MisconceptionTemplate] = {
         recommended_action="Build the |Phi+> Bell state with H(0) followed by CX(0, 1) and inspect reduced Bloch purity r=0.",
         recommended_task_id="task_bell_phi_plus",
     ),
+    "quantum_gate_misunderstanding": MisconceptionTemplate(
+        code="quantum_gate_misunderstanding",
+        concept_id="quantum_gates",
+        title="4. Quantum Gate / Rotation Parameter Misunderstanding",
+        description="Applying an incorrect single-qubit gate or miscalculating a continuous rotation angle (RX, RY, RZ).",
+        corrective_explanation=(
+            "Continuous rotation gates rotate by angle theta so probabilities follow cos^2(theta/2) and sin^2(theta/2) "
+            "(note the half-angle factor theta/2!)."
+        ),
+        recommended_action="Review lesson 4 on Bloch sphere rotations and check the half-angle formula for RY(theta).",
+        recommended_task_id="task_ry_biased_superposition",
+    ),
     "cnot_control_target_reversal": MisconceptionTemplate(
         code="cnot_control_target_reversal",
         concept_id="quantum_gates",
-        title="CNOT Control and Target Qubit Reversal",
+        title="5. Control-Target Confusion in Multi-Qubit Gates",
         description="Swapping the control and target wire roles in a CX gate, preventing the intended conditional flip.",
         corrective_explanation=(
             "In CX(control, target), the first qubit controls whether Pauli-X acts on the second qubit. "
@@ -76,10 +93,22 @@ MISCONCEPTION_CATALOG: dict[str, MisconceptionTemplate] = {
         recommended_action="Practice explicit CX control/target wiring with the Controlled-NOT target flip task.",
         recommended_task_id="task_cnot_control_flip",
     ),
+    "phase_interference_misunderstanding": MisconceptionTemplate(
+        code="phase_interference_misunderstanding",
+        concept_id="quantum_interference",
+        title="6. Measurement Probability vs Relative Phase Misunderstanding",
+        description="Confusing Born probabilities with complex amplitudes or missing relative phase flips that drive interference.",
+        corrective_explanation=(
+            "Relative phases (such as -1 in |-> or |Psi->) leave single-step Z-basis probabilities unchanged, "
+            "yet reverse constructive/destructive interference under subsequent Hadamard gates."
+        ),
+        recommended_action="Construct the H-Z-H interference gate sequence and review relative vs global phase.",
+        recommended_task_id="task_z_phase_interference",
+    ),
     "gate_order_noncommutativity": MisconceptionTemplate(
         code="gate_order_noncommutativity",
         concept_id="quantum_circuits",
-        title="Misunderstanding Non-Commutative Gate Order",
+        title="7. Circuit-Order Misunderstanding (Non-Commutativity)",
         description="Using the right gates in the wrong execution sequence because quantum gates generally do not commute.",
         corrective_explanation=(
             "Circuit layers execute left-to-right; for example, CX(0, 1) followed by H(0) leaves q[1] unflipped, "
@@ -88,22 +117,10 @@ MISCONCEPTION_CATALOG: dict[str, MisconceptionTemplate] = {
         recommended_action="Debug the Bell circuit gate sequence to practice left-to-right non-commutative execution.",
         recommended_task_id="task_debug_cnot_order",
     ),
-    "phase_interference_misunderstanding": MisconceptionTemplate(
-        code="phase_interference_misunderstanding",
-        concept_id="quantum_interference",
-        title="Ignoring Relative Phase & Interference Effects",
-        description="Matching Z-basis probabilities while flipping or omitting relative phases, or bypassing interference with bit flips.",
-        corrective_explanation=(
-            "Relative phases (like -1 in |-> or |Psi->) do not change single-step Z-basis counts directly, "
-            "but they reverse constructive/destructive interference after a subsequent Hadamard gate."
-        ),
-        recommended_action="Construct the H-Z-H interference gate sequence and review relative vs global phase.",
-        recommended_task_id="task_z_phase_interference",
-    ),
     "basis_wire_ordering_confusion": MisconceptionTemplate(
         code="basis_wire_ordering_confusion",
         concept_id="qubits_and_states",
-        title="Qubit Wire Indexing & Endianness Confusion",
+        title="8a. Wire Indexing & Bitstring Endianness Confusion",
         description="Addressing the wrong qubit wire index (e.g., q[1] instead of q[0]) or misreading left-to-right bitstrings.",
         corrective_explanation=(
             "Qubit 0 is wire q[0] (the leftmost bit in Qora's readout strings). Applying X to q[1] produces '01', "
@@ -112,10 +129,34 @@ MISCONCEPTION_CATALOG: dict[str, MisconceptionTemplate] = {
         recommended_action="Review wire ordering and verify single-qubit basis preparation on q[0].",
         recommended_task_id="task_basis_measurement_quiz",
     ),
+    "statevector_interpretation_error": MisconceptionTemplate(
+        code="statevector_interpretation_error",
+        concept_id="quantum_measurement",
+        title="8b. Statevector Interpretation Error (Amplitudes vs Probabilities)",
+        description="Confusing complex statevector amplitudes with squared probabilities or ignoring normalization constraints.",
+        corrective_explanation=(
+            "In |psi> = alpha|0> + beta|1>, amplitudes alpha and beta can be negative or complex and satisfy |alpha|^2 + |beta|^2 = 1; "
+            "measurement probabilities are always non-negative squared magnitudes."
+        ),
+        recommended_action="Inspect complex statevector entries alongside measurement histograms in Lesson 3.",
+        recommended_task_id="task_measurement_collapse_quiz",
+    ),
+    "quantum_algorithm_misunderstanding": MisconceptionTemplate(
+        code="quantum_algorithm_misunderstanding",
+        concept_id="quantum_algorithms",
+        title="9. Quantum Algorithm Misunderstanding (Missing Kickback or Interference)",
+        description="Omitting ancilla |-> phase-kickback preparation or the final interference Hadamard layer in an algorithm circuit.",
+        corrective_explanation=(
+            "Algorithms like Deutsch-Jozsa and Grover rely on initializing ancilla/query superpositions, applying the oracle, "
+            "and applying a final interference/diffusion layer to convert phase shifts into measurable basis outcomes."
+        ),
+        recommended_action="Step through the Deutsch-Jozsa and Grover demonstrations in the Algorithm Playground.",
+        recommended_task_id="task_deutsch_balanced_oracle",
+    ),
     "unoptimized_redundant_gates": MisconceptionTemplate(
         code="unoptimized_redundant_gates",
         concept_id="circuit_optimization",
-        title="Leaving Redundant Self-Inverse Gates Unsimplified",
+        title="Redundant Self-Inverse Gates Left Unsimplified",
         description="Producing the correct quantum state while leaving self-inverse gate pairs (H*H, X*X) or excess CNOTs.",
         corrective_explanation=(
             "Gates like H, X, Z, and CX are self-inverse (U^2 = I). Adjacent redundant gates increase circuit depth "
@@ -174,7 +215,7 @@ def _build_diagnosis(
     )
 
 
-def detect_misconceptions(
+def detect_misconceptions_with_status(
     *,
     task: InternalTaskSpec,
     evaluation: EvaluationFeedback,
@@ -183,83 +224,64 @@ def detect_misconceptions(
     learner_id: str | None = None,
     attempt_id: str | None = None,
     detected_at: str | None = None,
-) -> list[MisconceptionDiagnosis]:
-    """Identify specific quantum misconceptions via counterfactual circuit/statevector checks and distractor analysis."""
+) -> tuple[list[MisconceptionDiagnosis], DiagnosisStatus]:
+    """Identify specific quantum misconceptions or explicitly return 'insufficient_evidence' when uncertain."""
     if evaluation.passed:
-        return []
+        return [], "passed"
 
     task_id = task.summary.task_id
     spec = task.verification
 
-    # 1. Assessment distractor mapping
-    if selected_option is not None and spec.distractor_misconceptions:
+    # 1. Assessment distractor mapping (only mapped distractors yield high-confidence diagnosis;
+    # unmapped distractors return insufficient_evidence rather than fabricating a misconception!)
+    if selected_option is not None:
         for opt_idx, code in spec.distractor_misconceptions:
             if opt_idx == selected_option and code in MISCONCEPTION_CATALOG:
-                return [
-                    _build_diagnosis(
-                        code,
-                        confidence=0.92,
-                        evidence={"selected_option": selected_option, "task_id": task_id},
-                        learner_id=learner_id,
-                        attempt_id=attempt_id,
-                        task_id=task_id,
-                        detected_at=detected_at,
-                    )
-                ]
-        # Fallback concept-level hint for other incorrect distractors
-        default_by_concept = {
-            "qubits_and_states": "basis_wire_ordering_confusion",
-            "superposition": "superposition_as_classical_state",
-            "quantum_measurement": "measurement_determinism_fallacy",
-            "entanglement": "missing_entanglement_product_state",
-            "quantum_interference": "phase_interference_misunderstanding",
-            "circuit_optimization": "unoptimized_redundant_gates",
-        }
-        fallback_code = default_by_concept.get(task.summary.concept_id)
-        if fallback_code:
-            return [
-                _build_diagnosis(
-                    fallback_code,
-                    confidence=0.70,
-                    evidence={"selected_option": selected_option, "fallback": True},
+                diag = _build_diagnosis(
+                    code,
+                    confidence=0.92,
+                    evidence={"selected_option": selected_option, "task_id": task_id},
                     learner_id=learner_id,
                     attempt_id=attempt_id,
                     task_id=task_id,
                     detected_at=detected_at,
                 )
-            ]
-        return []
+                return [diag], "confirmed_misconception"
+        return [], "insufficient_evidence"
 
     if circuit is None:
-        return []
+        return [], "insufficient_evidence"
 
-    findings: list[MisconceptionDiagnosis] = []
+    # Empty circuit with zero gates on non-superposition tasks -> insufficient evidence (not yet attempted)
+    if len(circuit.gates) == 0 and len(circuit.measurements) > 0 and task.summary.concept_id not in {"superposition"}:
+        return [], "insufficient_evidence"
+
     check_map = {c["name"]: bool(c["passed"]) for c in evaluation.checks}
 
-    # 2. Functionally equivalent state, but violates optimization gate/CNOT limits
+    # 2. Functionally equivalent state, but violates optimization gate/CNOT/depth limits
     if (
         (evaluation.state_fidelity is not None and evaluation.state_fidelity >= 0.99)
-        and (not check_map.get("max_gates", True) or not check_map.get("max_cnots", True))
+        and (
+            not check_map.get("max_gates", True)
+            or not check_map.get("max_cnots", True)
+            or not check_map.get("max_depth", True)
+        )
     ):
-        findings.append(
+        return [
             _build_diagnosis(
                 "unoptimized_redundant_gates",
                 confidence=0.96,
-                evidence={
-                    "state_fidelity": evaluation.state_fidelity,
-                    "gate_count": len(circuit.gates),
-                },
+                evidence={"state_fidelity": evaluation.state_fidelity, "gate_count": len(circuit.gates)},
                 learner_id=learner_id,
                 attempt_id=attempt_id,
                 task_id=task_id,
                 detected_at=detected_at,
             )
-        )
-        return findings
+        ], "confirmed_misconception"
 
     # 3. Missing measurement check when qubits were not measured
     if spec.require_measurement and not check_map.get("measurements", True):
-        findings.append(
+        return [
             _build_diagnosis(
                 "measurement_determinism_fallacy",
                 confidence=0.90,
@@ -269,7 +291,7 @@ def detect_misconceptions(
                 task_id=task_id,
                 detected_at=detected_at,
             )
-        )
+        ], "confirmed_misconception"
 
     # 4. Counterfactual: CNOT control/target reversal test
     cx_indices = [idx for idx, g in enumerate(circuit.gates) if g.name.lower() == "cx"]
@@ -284,7 +306,7 @@ def detect_misconceptions(
             for g in circuit.gates
         ]
         if _counterfactual_passes(task, _clone_with_gates(circuit, flipped_gates)):
-            findings.append(
+            return [
                 _build_diagnosis(
                     "cnot_control_target_reversal",
                     confidence=0.95,
@@ -294,22 +316,16 @@ def detect_misconceptions(
                     task_id=task_id,
                     detected_at=detected_at,
                 )
-            )
-            return findings
+            ], "confirmed_misconception"
 
     # 5. Counterfactual: non-commutative gate order reversal test
     if len(circuit.gates) >= 2:
         reversed_gates = [
-            Gate(
-                name=g.name,
-                qubits=list(g.qubits),
-                params=list(g.params),
-                layer=idx,
-            )
+            Gate(name=g.name, qubits=list(g.qubits), params=list(g.params), layer=idx)
             for idx, g in enumerate(reversed(circuit.gates))
         ]
         if _counterfactual_passes(task, _clone_with_gates(circuit, reversed_gates)):
-            findings.append(
+            return [
                 _build_diagnosis(
                     "gate_order_noncommutativity",
                     confidence=0.92,
@@ -319,8 +335,7 @@ def detect_misconceptions(
                     task_id=task_id,
                     detected_at=detected_at,
                 )
-            )
-            return findings
+            ], "confirmed_misconception"
 
     # 6. Counterfactual: qubit wire index permutation (wire ordering confusion)
     if circuit.num_qubits >= 2 and circuit.gates:
@@ -334,7 +349,7 @@ def detect_misconceptions(
             for g in circuit.gates
         ]
         if _counterfactual_passes(task, _clone_with_gates(circuit, swapped_wire_gates)):
-            findings.append(
+            return [
                 _build_diagnosis(
                     "basis_wire_ordering_confusion",
                     confidence=0.91,
@@ -344,26 +359,75 @@ def detect_misconceptions(
                     task_id=task_id,
                     detected_at=detected_at,
                 )
-            )
-            return findings
+            ], "confirmed_misconception"
 
-    # 7. Quantum state & entanglement physics checks
+    # 7. Quantum gate / rotation angle confusion (category #4)
+    param_gates = [g for g in circuit.gates if g.name.lower() in {"rx", "ry", "rz", "p"} and g.params]
+    if param_gates and spec.target_probs_wire is not None and len(spec.target_probs_wire) == 2:
+        # Check if half-angle vs full-angle confusion happened (e.g. passed theta/2 or 2*theta)
+        for scale_label, factor in (("half_angle_confusion", 2.0), ("double_angle_confusion", 0.5)):
+            scaled_gates = [
+                Gate(
+                    name=g.name,
+                    qubits=list(g.qubits),
+                    params=[g.params[0] * factor] if g.name.lower() in {"rx", "ry", "rz", "p"} and g.params else list(g.params),
+                    layer=g.layer,
+                )
+                for g in circuit.gates
+            ]
+            if _counterfactual_passes(task, _clone_with_gates(circuit, scaled_gates)):
+                return [
+                    _build_diagnosis(
+                        "quantum_gate_misunderstanding",
+                        confidence=0.90,
+                        evidence={"parameter_issue": scale_label, "submitted_angle": param_gates[0].params[0]},
+                        learner_id=learner_id,
+                        attempt_id=attempt_id,
+                        task_id=task_id,
+                        detected_at=detected_at,
+                    )
+                ], "confirmed_misconception"
+
+        # Or swapped P(0) vs P(1) -> pi - theta
+        flipped_angle_gates = [
+            Gate(
+                name=g.name,
+                qubits=list(g.qubits),
+                params=[math.pi - g.params[0]] if g.name.lower() in {"rx", "ry"} and g.params else list(g.params),
+                layer=g.layer,
+            )
+            for g in circuit.gates
+        ]
+        if _counterfactual_passes(task, _clone_with_gates(circuit, flipped_angle_gates)):
+            return [
+                _build_diagnosis(
+                    "quantum_gate_misunderstanding",
+                    confidence=0.88,
+                    evidence={"parameter_issue": "inverted_cos_sin_probability_mapping"},
+                    learner_id=learner_id,
+                    attempt_id=attempt_id,
+                    task_id=task_id,
+                    detected_at=detected_at,
+                )
+            ], "confirmed_misconception"
+
+    # 8. Quantum physics / statevector checks
     try:
         qc = circuit_without_measurements(circuit)
         sv = Statevector.from_instruction(qc)
         probs = np.asarray(sv.probabilities(), dtype=np.float64)
         max_prob = float(np.max(probs))
     except Exception:
-        return findings
+        return [], "insufficient_evidence"
 
-    # 7a. Relative phase mismatch: probabilities match target while complex state fidelity fails
+    # 8a. Relative phase vs statevector amplitude confusion (#6 / #8b)
     if (
         (evaluation.measurement_tvd is not None and evaluation.measurement_tvd <= 0.03)
         and (evaluation.state_fidelity is not None and evaluation.state_fidelity < 0.85)
     ) or any(
         name.startswith("forbidden_gate:") and not passed for name, passed in check_map.items()
     ):
-        findings.append(
+        return [
             _build_diagnosis(
                 "phase_interference_misunderstanding",
                 confidence=0.93,
@@ -376,10 +440,27 @@ def detect_misconceptions(
                 task_id=task_id,
                 detected_at=detected_at,
             )
-        )
-        return findings
+        ], "confirmed_misconception"
 
-    # 7b. Entanglement task yielding separable product state (reduced purity ~ 1.0)
+    # 8b. Quantum algorithm missing final interference / oracle kickback (#9)
+    if task.summary.concept_id == "quantum_algorithms" and task.summary.category == "algorithm":
+        # e.g. Deutsch oracle missing final H(0) or GHZ missing second CX
+        h_count = sum(1 for g in circuit.gates if g.name.lower() == "h")
+        cx_count = sum(1 for g in circuit.gates if g.name.lower() == "cx")
+        if ("deutsch" in task_id and h_count < 3) or ("ghz" in task_id and cx_count < 2):
+            return [
+                _build_diagnosis(
+                    "quantum_algorithm_misunderstanding",
+                    confidence=0.88,
+                    evidence={"h_count": h_count, "cx_count": cx_count, "task_id": task_id},
+                    learner_id=learner_id,
+                    attempt_id=attempt_id,
+                    task_id=task_id,
+                    detected_at=detected_at,
+                )
+            ], "confirmed_misconception"
+
+    # 8c. Entanglement task yielding separable product state (reduced purity ~ 1.0)
     if (
         task.summary.concept_id in {"entanglement", "quantum_algorithms"}
         and circuit.num_qubits >= 2
@@ -388,7 +469,7 @@ def detect_misconceptions(
         rho0 = partial_trace(sv, list(range(1, circuit.num_qubits)))
         purity = float(np.real(np.trace(np.asarray(rho0.data) @ np.asarray(rho0.data))))
         if purity >= 0.95:
-            findings.append(
+            return [
                 _build_diagnosis(
                     "missing_entanglement_product_state",
                     confidence=0.90,
@@ -398,17 +479,16 @@ def detect_misconceptions(
                     task_id=task_id,
                     detected_at=detected_at,
                 )
-            )
-            return findings
+            ], "confirmed_misconception"
 
-    # 7c. Superposition task yielding classical basis state (max probability ~ 1.0)
+    # 8d. Superposition task yielding classical basis state (max probability ~ 1.0)
     if (
         task.summary.concept_id in {"superposition", "quantum_measurement"}
         and spec.target_probs_wire is not None
         and max(spec.target_probs_wire.values()) <= 0.60
         and max_prob >= 0.98
     ):
-        findings.append(
+        return [
             _build_diagnosis(
                 "superposition_as_classical_state",
                 confidence=0.89,
@@ -418,6 +498,29 @@ def detect_misconceptions(
                 task_id=task_id,
                 detected_at=detected_at,
             )
-        )
+        ], "confirmed_misconception"
 
-    return findings
+    return [], "insufficient_evidence"
+
+
+def detect_misconceptions(
+    *,
+    task: InternalTaskSpec,
+    evaluation: EvaluationFeedback,
+    circuit: Circuit | None = None,
+    selected_option: int | None = None,
+    learner_id: str | None = None,
+    attempt_id: str | None = None,
+    detected_at: str | None = None,
+) -> list[MisconceptionDiagnosis]:
+    """Backward-compatible wrapper returning confirmed misconception diagnoses."""
+    diagnoses, _ = detect_misconceptions_with_status(
+        task=task,
+        evaluation=evaluation,
+        circuit=circuit,
+        selected_option=selected_option,
+        learner_id=learner_id,
+        attempt_id=attempt_id,
+        detected_at=detected_at,
+    )
+    return diagnoses

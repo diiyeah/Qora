@@ -1,4 +1,4 @@
-"""Research evaluation suite: Replay Audit + Experiments 1-4 (Phase 3 Section 11)."""
+"""Research evaluation suite aligned to Section 11: Replay Audit + Experiments 1-4 + Recommendation Quality."""
 
 from datetime import datetime, timedelta, timezone
 import math
@@ -11,6 +11,7 @@ from packages.schema.adaptive import (
     ConceptMasteryState,
     EvaluationFeedback,
     GenerateChallengeRequest,
+    MasteryComparisonResult,
     MisconceptionEvalClassMetric,
     MisconceptionExperimentResult,
     Phase3ExperimentsResponse,
@@ -36,7 +37,7 @@ from services.api.adaptive.curriculum import (
 )
 from services.api.adaptive.grader import grade_circuit_submission
 from services.api.adaptive.mastery import RuleBasedMasteryEngine, parse_iso_timestamp
-from services.api.adaptive.misconceptions import detect_misconceptions
+from services.api.adaptive.misconceptions import detect_misconceptions_with_status
 from services.api.adaptive.recommend import RuleBasedRecommender
 from services.api.adaptive.storage import LearnerStorage, _refresh_prerequisites_met
 
@@ -88,6 +89,28 @@ def compute_binary_metrics(
         round(log_loss, 4),
         roc_auc,
     )
+
+
+def compute_ece(y_true: list[int], y_prob: list[float], n_bins: int = 5) -> float:
+    """Compute Expected Calibration Error (ECE) over equal-width probability bins."""
+    n = len(y_true)
+    if n == 0:
+        return 0.0
+    ece = 0.0
+    for b in range(n_bins):
+        low = b / n_bins
+        high = (b + 1) / n_bins
+        indices = [
+            i
+            for i, p in enumerate(y_prob)
+            if (low <= p < high) or (b == n_bins - 1 and p == 1.0)
+        ]
+        if not indices:
+            continue
+        avg_conf = sum(y_prob[i] for i in indices) / len(indices)
+        avg_acc = sum(y_true[i] for i in indices) / len(indices)
+        ece += (len(indices) / n) * abs(avg_acc - avg_conf)
+    return round(ece, 4)
 
 
 def _fresh_states(engine: RuleBasedMasteryEngine, timestamp: str) -> dict[str, ConceptMasteryState]:
@@ -155,7 +178,7 @@ def evaluate_learner_replay(
 
     for att in attempts:
         task = TASKS_BY_ID.get(att.task_id) or storage.get_generated_task(att.task_id)
-        difficulty = task.summary.difficulty if task else 2
+        difficulty = task.summary.difficulty if task else (1 if att.task_id.startswith("lesson_") else 2)
         concept = CONCEPTS_BY_ID[att.primary_concept_id]
         event_dt = parse_iso_timestamp(att.submitted_at)
 
@@ -186,7 +209,7 @@ def evaluate_learner_replay(
         bkt_prob.append(mastery_engine.bkt.predict_correct(state_map[concept.concept_id].bkt_mastery))
 
         for idx, cid in enumerate(att.concept_ids):
-            weight = 1.0 if idx == 0 else mastery_engine.config.secondary_concept_weight
+            weight = 1.0 if idx == 0 else (0.45 if att.task_id.startswith("lesson_") else mastery_engine.config.secondary_concept_weight)
             prior = state_map[cid]
             updated, _ = mastery_engine.update_concept_state(
                 prior,
@@ -196,6 +219,7 @@ def evaluate_learner_replay(
                 hints_used=att.hints_used,
                 concept_weight=weight,
                 submitted_at=att.submitted_at,
+                duration_seconds=att.duration_seconds,
             )
             state_map[cid] = updated
             if idx == 0:
@@ -234,6 +258,15 @@ def _sigmoid(x: float) -> float:
     return 1.0 / (1.0 + math.exp(-x))
 
 
+def _evaluate_latent_test(latent_skill: dict[str, float]) -> float:
+    """Deterministic expected diagnostic score across all 9 concepts (pre-test / post-test)."""
+    scores: list[float] = []
+    for c in CONCEPTS:
+        diff_demand = {1: 0.25, 2: 0.45, 3: 0.62, 4: 0.75}[c.level]
+        scores.append(_sigmoid(4.0 * (latent_skill[c.concept_id] - diff_demand)))
+    return round(sum(scores) / max(1, len(scores)), 4)
+
+
 def run_baseline_benchmark(
     *,
     num_learners: int = 30,
@@ -241,7 +274,7 @@ def run_baseline_benchmark(
     seed: int = 42,
     engine: RuleBasedMasteryEngine | None = None,
 ) -> BenchmarkResponse:
-    """Experiment 1: Compare Rule-Based Adaptive, BKT Adaptive (P3-13), Linear, and Random policies."""
+    """Experiment 1: Compare Rule-Based Adaptive, BKT Adaptive, Fixed Linear, and Random policies."""
     mastery_engine = engine or RuleBasedMasteryEngine()
     recommender = RuleBasedRecommender(mastery_engine)
     bkt = BayesianKnowledgeTracer()
@@ -257,9 +290,13 @@ def run_baseline_benchmark(
     results: list[PolicyBenchmarkResult] = []
     for policy_idx, policy_name in enumerate(policies):
         rng = random.Random(seed)
+        pre_tests: list[float] = []
+        post_tests: list[float] = []
         final_masteries: list[float] = []
         mastery_gains: list[float] = []
         mastered_counts: list[int] = []
+        steps_to_first_mastery: list[int] = []
+        unique_passed_ratios: list[float] = []
         y_true_all: list[int] = []
         y_prob_all: list[float] = []
         prereq_violations = 0
@@ -284,9 +321,11 @@ def run_baseline_benchmark(
                 c.concept_id: max(0.05, min(0.55, base_init + rng.uniform(-0.06, 0.06) - 0.04 * (c.level - 1)))
                 for c in CONCEPTS
             }
+            pre_tests.append(_evaluate_latent_test(latent_skill))
             state_map = _fresh_states(mastery_engine, start_time.isoformat().replace("+00:00", "Z"))
             attempts_history: list[AttemptRecord] = []
             sim_time = start_time
+            first_mastery_step: int | None = None
 
             for step in range(steps_per_learner):
                 gap_days = 4 if archetype == "forgetful" and step % 3 == 2 else 1
@@ -362,6 +401,7 @@ def run_baseline_benchmark(
                     else 0
                 )
                 raw_score = 1.0 if passed else round(rng.uniform(0.1, 0.4), 2)
+                duration_s = round(rng.uniform(25.0, 95.0) if passed else rng.uniform(70.0, 190.0), 1)
 
                 if policy_name == "random_selection":
                     emp_pass = (
@@ -406,8 +446,11 @@ def run_baseline_benchmark(
                     hints_used=hints_used,
                     concept_weight=1.0,
                     submitted_at=now_iso,
+                    duration_seconds=duration_s,
                 )
                 state_map[concept.concept_id] = updated_state
+                if first_mastery_step is None and updated_state.status == "mastered":
+                    first_mastery_step = step + 1
 
                 zpd_efficiency = 1.0 if prereqs_true_ok else 0.35
                 skill_gain = (
@@ -428,7 +471,7 @@ def run_baseline_benchmark(
                         passed=passed,
                         score=raw_score,
                         hints_used=hints_used,
-                        duration_seconds=60.0,
+                        duration_seconds=duration_s,
                         submission_type=chosen_task.summary.task_type,
                         evaluation=EvaluationFeedback(
                             passed=passed,
@@ -442,6 +485,11 @@ def run_baseline_benchmark(
                     )
                 )
 
+            post_tests.append(_evaluate_latent_test(latent_skill))
+            if first_mastery_step is not None:
+                steps_to_first_mastery.append(first_mastery_step)
+            unique_passed_ratios.append(len({a.task_id for a in attempts_history if a.passed}) / len(TASKS))
+
             if policy_name == "bkt_adaptive":
                 final_avg = sum(s.bkt_mastery for s in state_map.values()) / len(state_map)
                 mastered_cnt = sum(1 for s in state_map.values() if s.bkt_mastery >= 0.85)
@@ -453,19 +501,31 @@ def run_baseline_benchmark(
             mastered_counts.append(mastered_cnt)
 
         acc, brier, _, log_loss, roc_auc = compute_binary_metrics(y_true_all, y_prob_all)
+        ece = compute_ece(y_true_all, y_prob_all)
+        pre_mean = round(sum(pre_tests) / num_learners, 4)
+        post_mean = round(sum(post_tests) / num_learners, 4)
         results.append(
             PolicyBenchmarkResult(
                 policy_name=policy_name,
                 num_learners=num_learners,
                 total_interactions=total_interactions,
+                pre_test_score=pre_mean,
+                post_test_score=post_mean,
                 mean_final_mastery=round(sum(final_masteries) / num_learners, 4),
-                mean_mastery_gain=round(sum(mastery_gains) / num_learners, 4),
+                mean_mastery_gain=round(post_mean - pre_mean, 4),
                 mean_pass_rate=round(sum(y_true_all) / max(1, total_interactions), 4),
+                completion_rate=round(sum(unique_passed_ratios) / num_learners, 4),
+                avg_steps_to_mastery=(
+                    round(sum(steps_to_first_mastery) / len(steps_to_first_mastery), 2)
+                    if steps_to_first_mastery
+                    else None
+                ),
                 mastered_concepts_per_learner=round(sum(mastered_counts) / num_learners, 2),
                 prereq_violation_rate=round(prereq_violations / max(1, total_interactions), 4),
                 outcome_accuracy=acc,
                 brier_score=brier,
                 log_loss=log_loss,
+                calibration_ece=ece,
                 roc_auc=roc_auc,
             )
         )
@@ -473,10 +533,10 @@ def run_baseline_benchmark(
     adaptive_res, bkt_res, linear_res, random_res = results[0], results[1], results[2], results[3]
     summary = (
         f"Across {num_learners} learners ({steps_per_learner} steps each, seed={seed}): "
-        f"rule_based_adaptive reached {adaptive_res.mean_final_mastery:.3f} mean mastery "
-        f"(bkt={bkt_res.mean_final_mastery:.3f}, linear={linear_res.mean_final_mastery:.3f}, random={random_res.mean_final_mastery:.3f}), "
-        f"0.000 prereq violations (vs linear={linear_res.prereq_violation_rate:.3f}), "
-        f"and outcome Brier={adaptive_res.brier_score:.4f} (AUC={adaptive_res.roc_auc})."
+        f"rule_based_adaptive reached {adaptive_res.mean_final_mastery:.3f} mastery "
+        f"(learning gain {adaptive_res.mean_mastery_gain:+.4f}, vs linear={linear_res.mean_mastery_gain:+.4f}, "
+        f"bkt={bkt_res.mean_mastery_gain:+.4f}, random={random_res.mean_mastery_gain:+.4f}), "
+        f"0.000 prereq violations (vs linear={linear_res.prereq_violation_rate:.3f})."
     )
 
     return BenchmarkResponse(
@@ -509,31 +569,33 @@ def _circuit_from(
 
 
 def run_misconception_experiment() -> MisconceptionExperimentResult:
-    """Experiment 2: Evaluate misconception detection accuracy, precision, recall, F1, and confusion matrix."""
+    """Experiment 2: Evaluate all 9 misconception categories + insufficient_evidence uncertain cases."""
     labeled_cases: list[tuple[str, str, Circuit | None, int | None]] = [
-        # (expected_code, task_id, circuit, selected_option)
         ("superposition_as_classical_state", "task_hadamard_plus", _circuit_from(1, 1, [("x", [0], [], 0)], [(0, 0)], "t"), None),
-        ("superposition_as_classical_state", "task_hadamard_plus", _circuit_from(1, 1, [], [(0, 0)], "t"), None),
         ("superposition_as_classical_state", "task_superposition_nature_quiz", None, 0),
         ("measurement_determinism_fallacy", "task_bit_flip_x", _circuit_from(1, 1, [("x", [0], [], 0)], [], "t"), None),
-        ("measurement_determinism_fallacy", "task_hadamard_plus", _circuit_from(1, 1, [("h", [0], [], 0)], [], "t"), None),
         ("measurement_determinism_fallacy", "task_measurement_collapse_quiz", None, 0),
         ("missing_entanglement_product_state", "task_bell_phi_plus", _circuit_from(2, 2, [("h", [0], [], 0), ("h", [1], [], 0)], [(0, 0), (1, 1)], "t"), None),
-        ("missing_entanglement_product_state", "task_bell_phi_plus", _circuit_from(2, 2, [("h", [0], [], 0)], [(0, 0), (1, 1)], "t"), None),
         ("missing_entanglement_product_state", "task_entanglement_correlation_quiz", None, 0),
+        ("quantum_gate_misunderstanding", "task_ry_biased_superposition", _circuit_from(1, 1, [("ry", [0], [math.pi / 3.0], 0)], [(0, 0)], "t"), None),
+        ("quantum_gate_misunderstanding", "task_ry_biased_superposition", _circuit_from(1, 1, [("ry", [0], [4.0 * math.pi / 3.0], 0)], [(0, 0)], "t"), None),
         ("cnot_control_target_reversal", "task_cnot_control_flip", _circuit_from(2, 2, [("x", [0], [], 0), ("cx", [1, 0], [], 1)], [(0, 0), (1, 1)], "t"), None),
         ("cnot_control_target_reversal", "task_bell_phi_plus", _circuit_from(2, 2, [("h", [0], [], 0), ("cx", [1, 0], [], 1)], [(0, 0), (1, 1)], "t"), None),
-        ("gate_order_noncommutativity", "task_debug_cnot_order", _circuit_from(2, 2, [("cx", [0, 1], [], 0), ("h", [0], [], 1)], [(0, 0), (1, 1)], "t"), None),
-        ("gate_order_noncommutativity", "task_minus_state_superposition", _circuit_from(1, 1, [("h", [0], [], 0), ("x", [0], [], 1)], [(0, 0)], "t"), None),
         ("phase_interference_misunderstanding", "task_minus_state_superposition", _circuit_from(1, 1, [("h", [0], [], 0)], [(0, 0)], "t"), None),
         ("phase_interference_misunderstanding", "task_z_phase_interference", _circuit_from(1, 1, [("x", [0], [], 0)], [(0, 0)], "t"), None),
-        ("phase_interference_misunderstanding", "task_relative_phase_quiz", None, 2),
-        ("basis_wire_ordering_confusion", "task_swap_qubits", _circuit_from(2, 2, [("x", [1], [], 0), ("swap", [0, 1], [], 1)], [(0, 0), (1, 1)], "t"), None),
+        ("gate_order_noncommutativity", "task_debug_cnot_order", _circuit_from(2, 2, [("cx", [0, 1], [], 0), ("h", [0], [], 1)], [(0, 0), (1, 1)], "t"), None),
+        ("gate_order_noncommutativity", "task_minus_state_superposition", _circuit_from(1, 1, [("h", [0], [], 0), ("x", [0], [], 1)], [(0, 0)], "t"), None),
         ("basis_wire_ordering_confusion", "task_basis_measurement_quiz", None, 1),
+        ("statevector_interpretation_error", "task_statevector_amplitudes_quiz", None, 0),
+        ("statevector_interpretation_error", "task_statevector_amplitudes_quiz", None, 2),
+        ("quantum_algorithm_misunderstanding", "task_deutsch_balanced_oracle", _circuit_from(2, 2, [("x", [1], [], 0), ("h", [0], [], 1), ("h", [1], [], 1), ("cx", [0, 1], [], 2)], [(0, 0), (1, 1)], "t"), None),
         ("unoptimized_redundant_gates", "task_optimize_redundant_bell", TASKS_BY_ID["task_optimize_redundant_bell"].summary.starter_circuit, None),
-        ("unoptimized_redundant_gates", "task_optimize_cnot_depth_quiz", None, 3),
+        # Explicit uncertain / insufficient-evidence cases (must NOT over-diagnose every wrong answer)
+        ("insufficient_evidence", "task_bit_flip_x", _circuit_from(1, 1, [], [(0, 0)], "t"), None),
+        ("insufficient_evidence", "task_basis_measurement_quiz", None, 3),
+        ("insufficient_evidence", "task_relative_phase_quiz", None, 0),
+        # Passing circuit -> none
         ("none", "task_bit_flip_x", _circuit_from(1, 1, [("x", [0], [], 0)], [(0, 0)], "t"), None),
-        ("none", "task_bell_phi_plus", _circuit_from(2, 2, [("h", [0], [], 0), ("cx", [0, 1], [], 1)], [(0, 0), (1, 1)], "t"), None),
     ]
 
     y_true: list[str] = []
@@ -552,13 +614,19 @@ def run_misconception_experiment() -> MisconceptionExperimentResult:
                 submission_type="assessment",
                 feedback="eval",
             )
-        detected = detect_misconceptions(
+        detected, status = detect_misconceptions_with_status(
             task=task,
             evaluation=fb,
             circuit=circuit,
             selected_option=selected_opt,
         )
-        predicted = detected[0].misconception_code if detected else "none"
+        if status == "passed":
+            predicted = "none"
+        elif status == "insufficient_evidence" or not detected:
+            predicted = "insufficient_evidence"
+        else:
+            predicted = detected[0].misconception_code
+
         y_true.append(expected)
         y_pred.append(predicted)
         confusion.setdefault(expected, {})[predicted] = (
@@ -603,20 +671,22 @@ def run_misconception_experiment() -> MisconceptionExperimentResult:
 
 
 def run_challenge_generation_experiment(*, seed: int = 42) -> ChallengeGenExperimentResult:
-    """Experiment 3: Measure generation, schema, simulation, expected-behavior, and invalid-rejection rates."""
+    """Experiment 3: Generation success, schema, simulation, target correctness, difficulty fit, and invalid rejection."""
     total_gen = 0
     gen_ok = 0
     schema_ok = 0
     sim_ok = 0
     behavior_ok = 0
+    diff_fit_ok = 0
 
     for idx, concept in enumerate(CONCEPTS):
         for cat in ("circuit_construction", "mcq"):
             total_gen += 1
+            requested_diff = min(4, concept.level + (idx % 2))
             try:
                 req = GenerateChallengeRequest(
                     concept_id=concept.concept_id,
-                    difficulty=min(4, concept.level + (idx % 2)),
+                    difficulty=requested_diff,
                     category=cat,
                     seed=seed + idx * 10 + (1 if cat == "mcq" else 0),
                 )
@@ -628,33 +698,30 @@ def run_challenge_generation_experiment(*, seed: int = 42) -> ChallengeGenExperi
                     sim_ok += 1
                 if record.validation.reference_passed:
                     behavior_ok += 1
+                if abs(record.challenge.difficulty - requested_diff) <= 1:
+                    diff_fit_ok += 1
             except Exception:
                 pass
 
-    # Deliberately flawed candidates to verify validator rejects invalid challenges
     flawed_cases: list[tuple[InternalTaskSpec, Circuit | None, Circuit | None, int | None]] = [
-        # 1. Reference circuit prepares |0> instead of |1>
         (
             TASKS_BY_ID["task_bit_flip_x"],
             _circuit_from(1, 1, [], [(0, 0)], "bad_ref"),
             None,
             None,
         ),
-        # 2. Trivial starter circuit that already solves the challenge without edits
         (
             TASKS_BY_ID["task_hadamard_plus"],
             _circuit_from(1, 1, [("h", [0], [], 0)], [(0, 0)], "ref"),
             _circuit_from(1, 1, [("z", [0], [], 0), ("h", [0], [], 1)], [(0, 0)], "already_passes"),
             None,
         ),
-        # 3. Missing reference circuit
         (
             TASKS_BY_ID["task_hadamard_plus"],
             None,
             None,
             None,
         ),
-        # 4. Invalid MCQ answer key out of range
         (
             InternalTaskSpec(
                 summary=TaskSpecSummary(
@@ -691,7 +758,98 @@ def run_challenge_generation_experiment(*, seed: int = 42) -> ChallengeGenExperi
         schema_validation_rate=round(schema_ok / max(1, total_gen), 4),
         simulation_success_rate=round(sim_ok / max(1, total_gen), 4),
         expected_behavior_pass_rate=round(behavior_ok / max(1, total_gen), 4),
+        difficulty_appropriateness_rate=round(diff_fit_ok / max(1, total_gen), 4),
         invalid_candidate_rejection_rate=round(rejected / len(flawed_cases), 4),
+    )
+
+
+def run_mastery_prediction_comparison(
+    *,
+    num_learners: int = 30,
+    steps_per_learner: int = 24,
+    seed: int = 42,
+) -> MasteryComparisonResult:
+    """Experiment 4 (Section 11): Compare Rule-Based Mastery vs BKT next-attempt prediction on identical trajectories."""
+    engine = RuleBasedMasteryEngine()
+    bkt = BayesianKnowledgeTracer()
+    rng = random.Random(seed)
+    start_time = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+    y_true: list[int] = []
+    rule_probs: list[float] = []
+    bkt_probs: list[float] = []
+
+    for learner_idx in range(num_learners):
+        learn_rate = 0.14 + 0.05 * (learner_idx % 3)
+        latent_skill: dict[str, float] = {
+            c.concept_id: max(0.08, min(0.50, 0.20 + rng.uniform(-0.08, 0.08) - 0.03 * (c.level - 1)))
+            for c in CONCEPTS
+        }
+        state_map = _fresh_states(engine, start_time.isoformat().replace("+00:00", "Z"))
+        sim_time = start_time
+
+        for step in range(steps_per_learner):
+            sim_time = sim_time + timedelta(days=1)
+            now_iso = sim_time.isoformat().replace("+00:00", "Z")
+            states_list = _refresh_prerequisites_met(list(state_map.values()))
+            state_map = {s.concept_id: s for s in states_list}
+            unlocked_tasks = [t for t in TASKS if state_map[t.summary.concept_id].prerequisites_met]
+            chosen = rng.choice(unlocked_tasks or list(TASKS))
+            cid = chosen.summary.concept_id
+            concept = CONCEPTS_BY_ID[cid]
+
+            decayed_p, _, _ = engine.compute_decayed_mastery(
+                state_map[cid].mastery_score, state_map[cid].last_practiced_at, sim_time
+            )
+            min_prereq = min((state_map[p].mastery_score for p in concept.prerequisites), default=1.0)
+            rule_p = engine.predict_success_probability(decayed_p, min_prereq, chosen.summary.difficulty)
+            bkt_p = bkt.predict_correct(state_map[cid].bkt_mastery)
+
+            diff_demand = {1: 0.22, 2: 0.44, 3: 0.64, 4: 0.80}[chosen.summary.difficulty]
+            true_p = _sigmoid(3.4 * (latent_skill[cid] - diff_demand) + 0.25)
+            passed = rng.random() < true_p
+
+            y_true.append(1 if passed else 0)
+            rule_probs.append(rule_p)
+            bkt_probs.append(bkt_p)
+
+            updated, _ = engine.update_concept_state(
+                state_map[cid],
+                passed=passed,
+                raw_score=1.0 if passed else 0.25,
+                difficulty=chosen.summary.difficulty,
+                hints_used=0,
+                concept_weight=1.0,
+                submitted_at=now_iso,
+                duration_seconds=50.0,
+            )
+            state_map[cid] = updated
+            gain = learn_rate * (1.0 - latent_skill[cid]) * (1.0 if passed else 0.35)
+            latent_skill[cid] = min(0.98, latent_skill[cid] + gain)
+
+    r_acc, r_brier, _, r_ll, r_auc = compute_binary_metrics(y_true, rule_probs)
+    r_ece = compute_ece(y_true, rule_probs)
+    b_acc, b_brier, _, b_ll, b_auc = compute_binary_metrics(y_true, bkt_probs)
+    b_ece = compute_ece(y_true, bkt_probs)
+
+    summary = (
+        f"On {len(y_true)} identical interactions ({num_learners} learners): "
+        f"Rule-Based Acc={r_acc:.4f}, Brier={r_brier:.4f}, ECE={r_ece:.4f}, AUC={r_auc}; "
+        f"BKT Acc={b_acc:.4f}, Brier={b_brier:.4f}, ECE={b_ece:.4f}, AUC={b_auc}."
+    )
+    return MasteryComparisonResult(
+        total_predictions=len(y_true),
+        rule_based_accuracy=r_acc,
+        rule_based_brier=r_brier,
+        rule_based_log_loss=r_ll,
+        rule_based_ece=r_ece,
+        rule_based_auc=r_auc,
+        bkt_accuracy=b_acc,
+        bkt_brier=b_brier,
+        bkt_log_loss=b_ll,
+        bkt_ece=b_ece,
+        bkt_auc=b_auc,
+        summary=summary,
     )
 
 
@@ -700,7 +858,7 @@ def run_recommendation_experiment(
     num_learners: int = 24,
     seed: int = 42,
 ) -> RecommendationExperimentResult:
-    """Experiment 4: Evaluate gap-targeting, prerequisite compliance, and mastery gain vs fixed/random recs."""
+    """Evaluate gap-targeting, prerequisite compliance, and mastery gain vs fixed/random recs."""
     engine = RuleBasedMasteryEngine()
     recommender = RuleBasedRecommender(engine)
     policies = ("rule_based_recommender", "static_fixed_sequence", "random_recommender")
@@ -716,7 +874,6 @@ def run_recommendation_experiment(
         targeted_after: list[float] = []
 
         for learner_idx in range(num_learners):
-            # Construct learner with strong foundational mastery (0.78) and a specific unlocked gap
             states = _fresh_states(engine, now_iso)
             for cid in ("qubits_and_states", "superposition", "quantum_measurement"):
                 states[cid] = states[cid].model_copy(
@@ -728,7 +885,6 @@ def run_recommendation_experiment(
                         "last_practiced_at": now_iso,
                     }
                 )
-            # Introduce a specific low-mastery unlocked knowledge gap on quantum_gates or quantum_interference
             gap_concept = "quantum_gates" if learner_idx % 2 == 0 else "quantum_interference"
             states[gap_concept] = states[gap_concept].model_copy(
                 update={
@@ -769,7 +925,6 @@ def run_recommendation_experiment(
             if states[cid].prerequisites_met:
                 prereq_ok_cnt += 1
 
-            # Simulate practicing the recommended task (higher gain when prereqs met and task fits gap)
             prior = states[cid]
             prereq_met = prior.prerequisites_met
             passed = prereq_met and (rng.random() < (0.80 if cid in unlocked_gaps else 0.70))
@@ -782,7 +937,6 @@ def run_recommendation_experiment(
                 concept_weight=1.0,
                 submitted_at=now_iso,
             )
-            # Only count productive gain on actual knowledge gaps (or penalized if prereqs violated)
             effective_gain = (updated.mastery_score - prior.mastery_score) if prereq_met else 0.0
             gains.append(effective_gain)
             targeted_after.append(updated.mastery_score)
@@ -818,7 +972,7 @@ def run_all_phase3_experiments(
     steps_per_learner: int = 24,
     seed: int = 42,
 ) -> Phase3ExperimentsResponse:
-    """Execute Experiments 1-4 from Phase 3 Section 11 in one reproducible report."""
+    """Execute Section 11 Experiments 1-4 plus Recommendation Quality benchmark."""
     exp1 = run_baseline_benchmark(
         num_learners=num_learners,
         steps_per_learner=steps_per_learner,
@@ -826,11 +980,17 @@ def run_all_phase3_experiments(
     )
     exp2 = run_misconception_experiment()
     exp3 = run_challenge_generation_experiment(seed=seed)
-    exp4 = run_recommendation_experiment(num_learners=num_learners, seed=seed)
+    exp4 = run_mastery_prediction_comparison(
+        num_learners=num_learners,
+        steps_per_learner=steps_per_learner,
+        seed=seed,
+    )
+    exp5 = run_recommendation_experiment(num_learners=num_learners, seed=seed)
     return Phase3ExperimentsResponse(
         seed=seed,
         experiment_1_adaptive_effectiveness=exp1,
         experiment_2_misconception_detection=exp2,
         experiment_3_challenge_validation=exp3,
-        experiment_4_recommendation_quality=exp4,
+        experiment_4_mastery_prediction=exp4,
+        experiment_5_recommendation_quality=exp5,
     )

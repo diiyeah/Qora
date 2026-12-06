@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { CodeEditor } from '@/components/CodeEditor';
 import { ResultsPanel } from '@/components/ResultsPanel';
 import { CircuitBuilder } from '@/components/circuit/CircuitBuilder';
+import { QuantumTutorPanel } from '@/components/QuantumTutorPanel';
 import { QuantumAPI, SimulateResponse, CircuitSchema } from '@/lib/apiClient';
 import {
   AdaptiveAPI,
@@ -385,29 +386,25 @@ export default function DevelopmentMode() {
                 </div>
              )}
 
-             {/* Evidence-based AI Card Placeholder */}
-             <div className="panel p-3 border-l-4 border-l-primary">
-                <p className="text-sm text-textMain mb-2">✦ I am analyzing your workspace.</p>
-                <p className="text-xs text-muted mb-3">Awaiting execution data to provide insights...</p>
-                <button className="w-full text-xs py-1.5 bg-background border border-borders rounded text-textMain hover:border-primary transition-colors">
-                  Optimize Circuit
-                </button>
-             </div>
-             
              {error && (
                 <div className="panel p-3 border-l-4 border-l-error">
                   <p className="text-sm font-medium text-error flex items-center gap-2 mb-2">
-                    ⚠ Execution Mismatch
+                    Execution Mismatch
                   </p>
                   <p className="text-xs text-textMain mb-2">Your circuit failed to execute or validate properly.</p>
-                  <div className="bg-background rounded p-2 text-xs text-muted mb-3 font-mono">
+                  <div className="bg-background rounded p-2 text-xs text-muted font-mono">
                     {error}
                   </div>
-                  <button className="w-full text-xs py-1.5 bg-background border border-borders rounded text-textMain hover:border-error transition-colors">
-                    Diagnose Issue
-                  </button>
                 </div>
              )}
+
+             <QuantumTutorPanel
+               learnerId={activeLearnerId || undefined}
+               circuit={schema}
+               code={code}
+               taskId={activeTask?.task_id}
+               compact
+             />
           </div>
         </div>
         

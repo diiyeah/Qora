@@ -1,8 +1,11 @@
-"""FastAPI router for Phase 3 auth, persistent learner profiles, misconceptions, challenges, recommendations, analytics, and evaluation."""
+"""FastAPI router for Phase 3 auth, lessons, hidden-test challenges, progressive hints, tutor, algorithms, analytics, and evaluation."""
 
 from fastapi import APIRouter, Header, Query, Response, status
 
 from packages.schema.adaptive import (
+    AlgorithmDemoSpec,
+    AlgorithmSimulateRequest,
+    AlgorithmSimulationResponse,
     AnalyticsDashboardResponse,
     AttemptRecord,
     AttemptSubmissionResponse,
@@ -14,24 +17,40 @@ from packages.schema.adaptive import (
     ConceptMasteryState,
     CreateLearnerRequest,
     CurriculumResponse,
+    ExplainCircuitRequest,
+    ExplainCircuitResponse,
     GenerateChallengeRequest,
-    GeneratedChallengeRecord,
+    GeneratedChallengePublicRecord,
+    HintRequest,
+    HintResponse,
+    InstructorAnalyticsResponse,
     LearnerProfileResponse,
     LearnerSummary,
+    LessonListItem,
+    LessonProgressUpdateRequest,
+    LessonProgressUpdateResponse,
     LoginRequest,
     MisconceptionDiagnosis,
     Phase3ExperimentsResponse,
     RecommendationResponse,
     RegisterRequest,
     ReplayEvaluationMetrics,
+    SolutionRequest,
+    SolutionResponse,
     SubmitAttemptRequest,
     TaskSpecSummary,
+    TutorAskRequest,
+    TutorAskResponse,
     ValidateChallengeRequest,
     WorkspaceCreateRequest,
     WorkspaceRecord,
 )
 from packages.schema.api import ErrorResponse
-from services.api.adaptive.challenges import validate_custom_challenge_request
+from services.api.adaptive.algorithms import ALGORITHMS_BY_ID, list_algorithms, run_algorithm_demo
+from services.api.adaptive.challenges import (
+    to_public_challenge_record,
+    validate_custom_challenge_request,
+)
 from services.api.adaptive.curriculum import get_curriculum_response
 from services.api.adaptive.evaluation import (
     evaluate_learner_replay,
@@ -72,7 +91,7 @@ def _resolve_learner_id(
     raise PlatformError("syntax", "Provide learner_id or a valid Bearer token.", status_code=401)
 
 
-# --- Authentication & Session Management (Section 10 & 13) ---
+# --- Authentication & Session Management ---
 
 
 @adaptive_router.post(
@@ -94,7 +113,7 @@ def register(request: RegisterRequest) -> AuthResponse:
     responses={401: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
 )
 def login(request: LoginRequest) -> AuthResponse:
-    """Authenticate an existing learner and issue a signed bearer token."""
+    """Authenticate an existing user and issue a signed bearer token."""
     return get_storage().authenticate_user(request)
 
 
@@ -123,13 +142,52 @@ def auth_me(authorization: str | None = Header(default=None)) -> AuthUserInfo:
     return get_storage().get_user_from_token(token)
 
 
-# --- Curriculum & Challenges ---
+# --- Structured Quantum Lessons (Feature Group A1) ---
+
+
+@adaptive_router.get("/lessons", response_model=list[LessonListItem], tags=["lessons"])
+def list_lessons(learner_id: str | None = Query(default=None)) -> list[LessonListItem]:
+    """List structured 6-stage lessons with optional persisted progress."""
+    return get_service().list_lessons_with_progress(learner_id=learner_id)
+
+
+@adaptive_router.get(
+    "/lessons/{lesson_id}",
+    response_model=LessonListItem,
+    tags=["lessons"],
+    responses={404: {"model": ErrorResponse}},
+)
+def get_lesson(lesson_id: str, learner_id: str | None = Query(default=None)) -> LessonListItem:
+    """Return a single structured lesson with math formulas, demo circuit, and quiz questions (no answers leaked)."""
+    return get_service().get_lesson_detail(lesson_id, learner_id=learner_id)
+
+
+@adaptive_router.post(
+    "/lessons/{lesson_id}/progress",
+    response_model=LessonProgressUpdateResponse,
+    tags=["lessons"],
+    responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def update_lesson_progress(
+    lesson_id: str,
+    request: LessonProgressUpdateRequest,
+    authorization: str | None = Header(default=None),
+) -> LessonProgressUpdateResponse:
+    """Record lesson stage completion and grade lesson quiz answers server-side."""
+    storage = get_storage()
+    resolved_id = _resolve_learner_id(request.learner_id, authorization, storage)
+    return AdaptiveLearningService(storage=storage).update_lesson_progress(
+        lesson_id, resolved_id, request
+    )
+
+
+# --- Curriculum, Secret-Isolated Challenges & Progressive Hints (Feature Group B) ---
 
 
 @adaptive_router.get("/curriculum", response_model=CurriculumResponse, tags=["adaptive"])
 def get_curriculum(learner_id: str | None = Query(default=None)) -> CurriculumResponse:
-    """Return all 9 Quantum Computing concepts, prerequisites, curated tasks, and generated challenges."""
-    extra = [t.summary for t in get_storage().list_generated_tasks(learner_id=learner_id)]
+    """Return all 9 Quantum Computing concepts and client-safe task summaries (hidden tests & solutions excluded)."""
+    extra = [t.to_public_summary(expose_hints=False) for t in get_storage().list_generated_tasks(learner_id=learner_id)]
     return get_curriculum_response(extra_tasks=extra)
 
 
@@ -140,20 +198,21 @@ def get_curriculum(learner_id: str | None = Query(default=None)) -> CurriculumRe
     responses={404: {"model": ErrorResponse}},
 )
 def get_task(task_id: str) -> TaskSpecSummary:
-    """Return details and starter circuit/code for a curated or generated task."""
-    return get_service().resolve_task(task_id).summary
+    """Return client-safe challenge metadata (hidden test cases and reference solutions stay server-side)."""
+    return get_service().resolve_task(task_id).to_public_summary(expose_hints=False)
 
 
 @adaptive_router.post(
     "/learning/challenges/generate",
-    response_model=GeneratedChallengeRecord,
+    response_model=GeneratedChallengePublicRecord,
     status_code=status.HTTP_201_CREATED,
     tags=["challenges"],
     responses={404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
 )
-def generate_challenge(request: GenerateChallengeRequest) -> GeneratedChallengeRecord:
-    """Synthesize a personalized quantum challenge and validate it deterministically with AerSimulator."""
-    return get_service().generate_challenge_for_learner(request)
+def generate_challenge(request: GenerateChallengeRequest) -> GeneratedChallengePublicRecord:
+    """Synthesize a personalized quantum challenge, validate with AerSimulator, and return client-safe payload."""
+    internal_record = get_service().generate_challenge_for_learner(request)
+    return to_public_challenge_record(internal_record)
 
 
 @adaptive_router.post(
@@ -165,6 +224,110 @@ def generate_challenge(request: GenerateChallengeRequest) -> GeneratedChallengeR
 def validate_challenge(request: ValidateChallengeRequest) -> ChallengeValidationReport:
     """Validate any proposed circuit or assessment challenge against schema and AerSimulator."""
     return validate_custom_challenge_request(request)
+
+
+@adaptive_router.post(
+    "/learning/challenges/{task_id}/hint",
+    response_model=HintResponse,
+    tags=["challenges"],
+    responses={404: {"model": ErrorResponse}},
+)
+def request_progressive_hint(task_id: str, request: HintRequest) -> HintResponse:
+    """Reveal a progressive hint (level 1-3) and log hint usage for transparent scoring."""
+    return get_service().request_hint(task_id, request)
+
+
+@adaptive_router.post(
+    "/learning/challenges/{task_id}/solution",
+    response_model=SolutionResponse,
+    tags=["challenges"],
+    responses={404: {"model": ErrorResponse}},
+)
+def reveal_challenge_solution(task_id: str, request: SolutionRequest) -> SolutionResponse:
+    """Reveal the reference solution only after passing, 2+ attempts, or requesting all 3 hints."""
+    return get_service().reveal_solution(task_id, request.learner_id)
+
+
+@adaptive_router.post(
+    "/learning/challenges/evaluate",
+    response_model=AttemptSubmissionResponse,
+    tags=["challenges"],
+    responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+def evaluate_challenge_alias(
+    request: SubmitAttemptRequest,
+    learner_id: str | None = Query(default=None),
+    authorization: str | None = Header(default=None),
+) -> AttemptSubmissionResponse:
+    """Section 10 convenience alias for submitting and evaluating a challenge attempt."""
+    storage = get_storage()
+    resolved_id = _resolve_learner_id(learner_id, authorization, storage)
+    return AdaptiveLearningService(storage=storage).submit_attempt(resolved_id, request)
+
+
+# --- Deterministic AI Quantum Tutor (Feature Group C) ---
+
+
+@adaptive_router.post(
+    "/tutor/explain-circuit",
+    response_model=ExplainCircuitResponse,
+    tags=["tutor"],
+    responses={422: {"model": ErrorResponse}},
+)
+def tutor_explain_circuit(request: ExplainCircuitRequest) -> ExplainCircuitResponse:
+    """Generate a simulator-grounded step-by-step explanation of every gate in a circuit."""
+    return get_service().explain_circuit_request(request)
+
+
+@adaptive_router.post(
+    "/tutor/ask",
+    response_model=TutorAskResponse,
+    tags=["tutor"],
+    responses={422: {"model": ErrorResponse}},
+)
+def tutor_ask(request: TutorAskRequest) -> TutorAskResponse:
+    """Answer a learner question with full circuit, simulator, lesson, and mastery context."""
+    return get_service().ask_tutor(request)
+
+
+# --- Quantum Algorithm Library (Feature Group F & A3) ---
+
+
+@adaptive_router.get("/algorithms", response_model=list[AlgorithmDemoSpec], tags=["algorithms"])
+def get_algorithms(
+    q: str | None = Query(default=None),
+    difficulty_tier: str | None = Query(default=None),
+) -> list[AlgorithmDemoSpec]:
+    """Search and list the 8 interactive quantum algorithm demonstrations."""
+    return list_algorithms(query=q, difficulty_tier=difficulty_tier)
+
+
+@adaptive_router.get(
+    "/algorithms/{algorithm_id}",
+    response_model=AlgorithmDemoSpec,
+    tags=["algorithms"],
+    responses={404: {"model": ErrorResponse}},
+)
+def get_algorithm(algorithm_id: str) -> AlgorithmDemoSpec:
+    """Return full mathematical background, circuit schema, and source code for an algorithm."""
+    alg = ALGORITHMS_BY_ID.get(algorithm_id)
+    if alg is None:
+        raise PlatformError("not_found", f"Algorithm '{algorithm_id}' not found.", status_code=404)
+    return alg
+
+
+@adaptive_router.post(
+    "/algorithms/{algorithm_id}/simulate",
+    response_model=AlgorithmSimulationResponse,
+    tags=["algorithms"],
+    responses={404: {"model": ErrorResponse}},
+)
+def simulate_algorithm(
+    algorithm_id: str,
+    request: AlgorithmSimulateRequest,
+) -> AlgorithmSimulationResponse:
+    """Run an algorithm demonstration with optional parameters/noise and return step-by-step explanations."""
+    return run_algorithm_demo(algorithm_id, request)
 
 
 # --- Learner Profiles, Mastery, Misconceptions & Analytics ---
@@ -198,7 +361,7 @@ def get_learner_profile_alias(
     learner_id: str | None = Query(default=None),
     authorization: str | None = Header(default=None),
 ) -> LearnerProfileResponse:
-    """Section 13 convenience alias: retrieve profile for authenticated user or ?learner_id."""
+    """Retrieve profile for authenticated user or ?learner_id."""
     storage = get_storage()
     resolved_id = _resolve_learner_id(learner_id, authorization, storage)
     return storage.get_learner_profile(resolved_id)
@@ -214,7 +377,7 @@ def get_learner_mastery_alias(
     learner_id: str | None = Query(default=None),
     authorization: str | None = Header(default=None),
 ) -> list[ConceptMasteryState]:
-    """Section 13 convenience alias: retrieve concept mastery list."""
+    """Retrieve concept mastery list."""
     storage = get_storage()
     resolved_id = _resolve_learner_id(learner_id, authorization, storage)
     return storage.get_concept_mastery_states(resolved_id)
@@ -250,7 +413,7 @@ def delete_learner(learner_id: str) -> Response:
     responses={404: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
 )
 def submit_attempt(learner_id: str, request: SubmitAttemptRequest) -> AttemptSubmissionResponse:
-    """Grade circuit/code/assessment submission, diagnose misconceptions, update mastery, and recommend next tasks."""
+    """Grade circuit/code/assessment submission with visible+hidden tests, diagnose misconceptions, update mastery, and recommend."""
     return get_service().submit_attempt(learner_id, request)
 
 
@@ -294,14 +457,14 @@ def get_recommendations(
     persist: bool = Query(default=True),
     as_of: str | None = Query(default=None),
 ) -> RecommendationResponse:
-    """Compute transparent rule-based task recommendations on top of persisted learner data & misconceptions."""
+    """Compute transparent rule-based recommendations across lessons, challenges, revisions, and algorithms."""
     return get_service().get_recommendations(learner_id, limit=limit, persist=persist, as_of=as_of)
 
 
 @adaptive_router.get(
     "/learners/{learner_id}/analytics",
     response_model=AnalyticsDashboardResponse,
-    tags=["adaptive"],
+    tags=["analytics"],
     responses={404: {"model": ErrorResponse}},
 )
 def get_analytics(learner_id: str) -> AnalyticsDashboardResponse:
@@ -309,7 +472,29 @@ def get_analytics(learner_id: str) -> AnalyticsDashboardResponse:
     return get_service().get_analytics_dashboard(learner_id)
 
 
-# --- Research Evaluation & Experiments 1-4 ---
+@adaptive_router.get(
+    "/instructor/analytics",
+    response_model=InstructorAnalyticsResponse,
+    tags=["analytics"],
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}},
+)
+def get_instructor_analytics(
+    authorization: str | None = Header(default=None),
+) -> InstructorAnalyticsResponse:
+    """Return privacy-preserving cohort analytics; requires instructor, researcher, or admin role."""
+    token = _extract_bearer_token(authorization)
+    storage = get_storage()
+    user = storage.get_user_from_token(token)
+    if user.role not in {"instructor", "researcher", "admin"}:
+        raise PlatformError(
+            "syntax",
+            "Instructor, researcher, or admin role required to view cohort analytics.",
+            status_code=403,
+        )
+    return storage.get_instructor_analytics()
+
+
+# --- Research Evaluation & Experiments ---
 
 
 @adaptive_router.get(
@@ -343,7 +528,7 @@ def benchmark_baseline(request: BenchmarkRequest) -> BenchmarkResponse:
     tags=["evaluation"],
 )
 def run_experiments(request: BenchmarkRequest) -> Phase3ExperimentsResponse:
-    """Run all 4 Phase 3 research experiments (Adaptive Effectiveness, Misconception Detection, Challenge Validation, Recommendation Quality)."""
+    """Run all Section 11 Phase 3 research experiments."""
     return run_all_phase3_experiments(
         num_learners=request.num_learners,
         steps_per_learner=request.steps_per_learner,

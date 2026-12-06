@@ -3,6 +3,9 @@ import type { CircuitSchema } from './apiClient';
 export type MasteryStatus = 'unseen' | 'novice' | 'developing' | 'proficient' | 'mastered';
 export type ExperienceLevel = 'beginner' | 'intermediate' | 'advanced';
 export type RecommendationCategory = 'remediate' | 'review' | 'advance' | 'challenge';
+export type ActivityType = 'lesson' | 'challenge' | 'revision' | 'algorithm' | 'hint';
+export type LessonStage = 'explanation' | 'math' | 'visualization' | 'circuit' | 'quiz' | 'practice';
+export type DiagnosisStatus = 'passed' | 'confirmed_misconception' | 'insufficient_evidence';
 export type ChallengeCategory =
   | 'conceptual'
   | 'mcq'
@@ -12,6 +15,21 @@ export type ChallengeCategory =
   | 'debugging'
   | 'algorithm'
   | 'optimization';
+
+export interface TestCaseSummary {
+  case_id: string;
+  name: string;
+  visibility: 'visible' | 'hidden';
+  description: string;
+}
+
+export interface TestCaseResult {
+  case_id: string;
+  name: string;
+  visibility: 'visible' | 'hidden';
+  passed: boolean;
+  detail: string;
+}
 
 export interface ConceptSpec {
   concept_id: string;
@@ -28,9 +46,16 @@ export interface TaskSpecSummary {
   concept_id: string;
   secondary_concepts: string[];
   difficulty: number;
+  difficulty_tier?: ExperienceLevel;
   task_type: 'circuit' | 'code' | 'assessment';
   category: ChallengeCategory;
   prompt: string;
+  expected_behavior?: string;
+  evaluation_criteria?: string[];
+  visible_test_cases?: TestCaseSummary[];
+  hidden_test_count?: number;
+  max_score?: number;
+  hint_count?: number;
   hints: string[];
   estimated_minutes: number;
   starter_circuit?: CircuitSchema | null;
@@ -38,6 +63,60 @@ export interface TaskSpecSummary {
   assessment_options: string[];
   source?: 'curated' | 'template_generated' | 'llm_generated';
   validated?: boolean;
+}
+
+export interface LessonFormula {
+  title: string;
+  expression: string;
+  interpretation: string;
+}
+
+export interface LessonQuizQuestionPublic {
+  question_id: string;
+  prompt: string;
+  options: string[];
+}
+
+export interface LessonSpecPublic {
+  lesson_id: string;
+  concept_id: string;
+  title: string;
+  difficulty_tier: ExperienceLevel;
+  estimated_minutes: number;
+  learning_objectives: string[];
+  concept_explanation: string;
+  mathematical_formulas: LessonFormula[];
+  interactive_experiment_id: string;
+  demo_circuit: CircuitSchema;
+  demo_explanation: string;
+  quiz_questions: LessonQuizQuestionPublic[];
+  practice_task_id: string;
+}
+
+export interface LessonProgressState {
+  lesson_id: string;
+  concept_id: string;
+  title: string;
+  difficulty_tier: ExperienceLevel;
+  completed_stages: LessonStage[];
+  quiz_score: number | null;
+  completed: boolean;
+  updated_at: string | null;
+}
+
+export interface LessonListItem {
+  lesson: LessonSpecPublic;
+  progress: LessonProgressState | null;
+}
+
+export interface LessonProgressUpdateResponse {
+  progress: LessonProgressState;
+  quiz_feedback: Array<{
+    question_id: string;
+    passed: boolean;
+    explanation: string;
+  }>;
+  mastery_delta: number;
 }
 
 export interface CurriculumResponse {
@@ -124,7 +203,7 @@ export interface AuthUserInfo {
   user_id: string;
   username: string;
   email: string | null;
-  role: 'learner' | 'researcher' | 'admin';
+  role: 'learner' | 'instructor' | 'researcher' | 'admin';
   learner_id: string;
   created_at: string;
   last_login_at: string | null;
@@ -159,12 +238,15 @@ export interface MisconceptionDiagnosis {
 export interface EvaluationFeedback {
   passed: boolean;
   score: number;
+  max_score?: number;
+  earned_points?: number;
   submission_type: 'circuit' | 'code' | 'assessment';
   feedback: string;
   state_fidelity: number | null;
   measurement_tvd: number | null;
   circuit_metrics: Record<string, any> | null;
   checks: Array<{ name: string; passed: boolean; detail: string }>;
+  test_results?: TestCaseResult[];
   compiled_circuit?: CircuitSchema | null;
   suggested_improvement?: string | null;
 }
@@ -185,7 +267,28 @@ export interface AttemptRecord {
   mastery_before: Record<string, number>;
   mastery_after: Record<string, number>;
   mastery_traces: MasteryRuleTrace[];
+  diagnosis_status?: DiagnosisStatus;
   misconceptions: MisconceptionDiagnosis[];
+}
+
+export interface HintResponse {
+  task_id: string;
+  level: number;
+  total_levels: number;
+  hint_text: string;
+  hints_used_total: number;
+  score_penalty_percent: number;
+  provider: string;
+}
+
+export interface SolutionResponse {
+  task_id: string;
+  unlocked: boolean;
+  message: string;
+  solution_circuit?: CircuitSchema | null;
+  solution_code?: string | null;
+  expected_probabilities?: Record<string, number> | null;
+  explanation?: string | null;
 }
 
 export interface RecommendationScoreBreakdown {
@@ -201,11 +304,15 @@ export interface RecommendationScoreBreakdown {
 
 export interface RecommendationItem {
   rank: number;
+  activity_type?: ActivityType;
   task_id: string;
+  lesson_id?: string | null;
+  algorithm_id?: string | null;
   title: string;
   concept_id: string;
   concept_name: string;
   difficulty: number;
+  recommended_difficulty_tier?: ExperienceLevel;
   task_type: 'circuit' | 'code' | 'assessment';
   category: RecommendationCategory;
   priority_score: number;
@@ -229,6 +336,7 @@ export interface AttemptSubmissionResponse {
   attempt: AttemptRecord;
   updated_mastery: ConceptMasteryState[];
   recommendations: RecommendationResponse;
+  diagnosis_status?: DiagnosisStatus;
   detected_misconceptions: MisconceptionDiagnosis[];
 }
 
@@ -241,15 +349,18 @@ export interface ChallengeValidationReport {
   checks: Array<{ check_name: string; passed: boolean; detail: string }>;
 }
 
-export interface GeneratedChallengeRecord {
+export interface GeneratedChallengePublicRecord {
   challenge: TaskSpecSummary;
-  reference_circuit: CircuitSchema | null;
-  correct_option_index: number | null;
-  solution_explanation: string;
   validation: ChallengeValidationReport;
   created_for_learner_id: string | null;
   created_at: string;
 }
+
+export type GeneratedChallengeRecord = GeneratedChallengePublicRecord & {
+  reference_circuit?: CircuitSchema | null;
+  correct_option_index?: number | null;
+  solution_explanation?: string;
+};
 
 export interface DifficultyPerformanceStat {
   difficulty: number;
@@ -275,6 +386,8 @@ export interface AnalyticsDashboardResponse {
   experience_level: ExperienceLevel;
   total_attempts: number;
   completed_challenges: number;
+  completed_lessons?: number;
+  total_lessons?: number;
   overall_accuracy: number;
   overall_mastery_percent: number;
   avg_duration_seconds: number;
@@ -282,11 +395,101 @@ export interface AnalyticsDashboardResponse {
   strong_concepts: string[];
   weak_concepts: string[];
   concept_mastery: ConceptMasteryState[];
+  lesson_progress?: LessonProgressState[];
   performance_by_difficulty: DifficultyPerformanceStat[];
   mastery_timeline: MasteryHistoryPoint[];
   active_misconceptions: MisconceptionDiagnosis[];
   recent_attempts: AttemptRecord[];
   recommendations: RecommendationItem[];
+}
+
+export interface CohortConceptStat {
+  concept_id: string;
+  concept_name: string;
+  avg_mastery_percent: number;
+  mastered_count: number;
+  learner_count: number;
+}
+
+export interface CohortMisconceptionStat {
+  misconception_code: string;
+  title: string;
+  occurrences: number;
+  unresolved_count: number;
+}
+
+export interface InstructorAnalyticsResponse {
+  total_learners: number;
+  total_attempts: number;
+  overall_pass_rate: number;
+  avg_mastery_percent: number;
+  concept_stats: CohortConceptStat[];
+  common_misconceptions: CohortMisconceptionStat[];
+  challenge_pass_rates: Array<{
+    task_id: string;
+    attempts: number;
+    passed: number;
+    pass_rate: number;
+  }>;
+}
+
+export interface GateExplanationStep {
+  step: number;
+  gate: string;
+  qubits: number[];
+  params: number[];
+  mathematical_operation: string;
+  state_before_summary: string;
+  state_after_summary: string;
+  probabilities: Record<string, number>;
+  bloch_vectors: Array<{ theta: number; phi: number; r: number; x?: number; y?: number; z?: number }>;
+  purpose: string;
+  contribution_to_output: string;
+}
+
+export interface ExplainCircuitResponse {
+  num_qubits: number;
+  gate_count: number;
+  circuit_metrics: Record<string, any>;
+  final_probabilities: Record<string, number>;
+  final_statevector: number[][];
+  steps: GateExplanationStep[];
+  overall_summary: string;
+  provider: string;
+}
+
+export interface TutorAskResponse {
+  answer: string;
+  provider: string;
+  circuit_metrics: Record<string, any> | null;
+  probabilities: Record<string, number> | null;
+  step_by_step: GateExplanationStep[];
+  detected_issues: string[];
+  suggested_next_steps: string[];
+}
+
+export interface AlgorithmDemoSpec {
+  algorithm_id: string;
+  name: string;
+  category: string;
+  difficulty_tier: ExperienceLevel;
+  num_qubits: number;
+  description: string;
+  purpose: string;
+  mathematical_background: string;
+  hardware_scope_note: string | null;
+  circuit: CircuitSchema;
+  source_code: string;
+  expected_output: string;
+  parameter_names: string[];
+  default_params: number[];
+  exercise_task_ids: string[];
+}
+
+export interface AlgorithmSimulationResponse {
+  algorithm: AlgorithmDemoSpec;
+  simulation: Record<string, any>;
+  step_explanations: GateExplanationStep[];
 }
 
 export interface ReplayEvaluationMetrics {
@@ -310,14 +513,19 @@ export interface PolicyBenchmarkResult {
   policy_name: string;
   num_learners: number;
   total_interactions: number;
+  pre_test_score?: number;
+  post_test_score?: number;
   mean_final_mastery: number;
   mean_mastery_gain: number;
   mean_pass_rate: number;
+  completion_rate?: number;
+  avg_steps_to_mastery?: number | null;
   mastered_concepts_per_learner: number;
   prereq_violation_rate: number;
   outcome_accuracy: number;
   brier_score: number;
   log_loss: number;
+  calibration_ece?: number;
   roc_auc: number | null;
 }
 
@@ -350,7 +558,23 @@ export interface ChallengeGenExperimentResult {
   schema_validation_rate: number;
   simulation_success_rate: number;
   expected_behavior_pass_rate: number;
+  difficulty_appropriateness_rate?: number;
   invalid_candidate_rejection_rate: number;
+}
+
+export interface MasteryComparisonResult {
+  total_predictions: number;
+  rule_based_accuracy: number;
+  rule_based_brier: number;
+  rule_based_log_loss: number;
+  rule_based_ece: number;
+  rule_based_auc: number | null;
+  bkt_accuracy: number;
+  bkt_brier: number;
+  bkt_log_loss: number;
+  bkt_ece: number;
+  bkt_auc: number | null;
+  summary: string;
 }
 
 export interface RecommendationExperimentResult {
@@ -371,13 +595,15 @@ export interface Phase3ExperimentsResponse {
   experiment_1_adaptive_effectiveness: BenchmarkResponse;
   experiment_2_misconception_detection: MisconceptionExperimentResult;
   experiment_3_challenge_validation: ChallengeGenExperimentResult;
-  experiment_4_recommendation_quality: RecommendationExperimentResult;
+  experiment_4_mastery_prediction: MasteryComparisonResult;
+  experiment_5_recommendation_quality: RecommendationExperimentResult;
 }
 
 export const SESSION_STORAGE_KEYS = {
   token: 'qora_auth_token',
   learnerId: 'qora_active_learner',
   username: 'qora_auth_username',
+  role: 'qora_user_role',
 } as const;
 
 export function saveAuthSession(auth: AuthResponse): void {
@@ -385,17 +611,28 @@ export function saveAuthSession(auth: AuthResponse): void {
   localStorage.setItem(SESSION_STORAGE_KEYS.token, auth.access_token);
   localStorage.setItem(SESSION_STORAGE_KEYS.learnerId, auth.user.learner_id);
   localStorage.setItem(SESSION_STORAGE_KEYS.username, auth.user.username);
+  localStorage.setItem(SESSION_STORAGE_KEYS.role, auth.user.role || 'learner');
 }
 
 export function clearAuthSession(): void {
   if (typeof window === 'undefined') return;
   localStorage.removeItem(SESSION_STORAGE_KEYS.token);
   localStorage.removeItem(SESSION_STORAGE_KEYS.username);
+  localStorage.removeItem(SESSION_STORAGE_KEYS.role);
 }
 
 export function getStoredToken(): string | null {
   if (typeof window === 'undefined') return null;
   return localStorage.getItem(SESSION_STORAGE_KEYS.token);
+}
+
+export function getStoredRole(): AuthUserInfo['role'] | null {
+  if (typeof window === 'undefined') return null;
+  const r = localStorage.getItem(SESSION_STORAGE_KEYS.role);
+  if (r === 'learner' || r === 'instructor' || r === 'researcher' || r === 'admin') {
+    return r;
+  }
+  return null;
 }
 
 export function normalizeCircuitForBackend(circuit: CircuitSchema, taskId?: string): CircuitSchema {
@@ -447,6 +684,7 @@ export const AdaptiveAPI = {
     email?: string;
     password: string;
     experience_level: ExperienceLevel;
+    role?: 'learner' | 'instructor';
   }) =>
     requestJson<AuthResponse>('/auth/register', {
       method: 'POST',
@@ -510,10 +748,105 @@ export const AdaptiveAPI = {
     category?: ChallengeCategory;
     use_llm?: boolean;
   }) =>
-    requestJson<GeneratedChallengeRecord>('/learning/challenges/generate', {
+    requestJson<GeneratedChallengePublicRecord>('/learning/challenges/generate', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  listLessons: (learnerId?: string) =>
+    requestJson<LessonListItem[]>(
+      learnerId ? `/lessons?learner_id=${encodeURIComponent(learnerId)}` : '/lessons'
+    ),
+
+  getLesson: (lessonId: string, learnerId?: string) =>
+    requestJson<LessonListItem>(
+      `/lessons/${encodeURIComponent(lessonId)}${
+        learnerId ? `?learner_id=${encodeURIComponent(learnerId)}` : ''
+      }`
+    ),
+
+  updateLessonProgress: (
+    lessonId: string,
+    payload: {
+      learner_id?: string;
+      stage: LessonStage;
+      quiz_answers?: Record<string, number>;
+    }
+  ) =>
+    requestJson<LessonProgressUpdateResponse>(`/lessons/${encodeURIComponent(lessonId)}/progress`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  requestHint: (
+    taskId: string,
+    payload: {
+      learner_id?: string;
+      level: number;
+      use_llm?: boolean;
+    }
+  ) =>
+    requestJson<HintResponse>(`/learning/challenges/${encodeURIComponent(taskId)}/hint`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  revealSolution: (taskId: string, learnerId?: string) =>
+    requestJson<SolutionResponse>(`/learning/challenges/${encodeURIComponent(taskId)}/solution`, {
+      method: 'POST',
+      body: JSON.stringify({ learner_id: learnerId ?? null }),
+    }),
+
+  explainCircuit: (payload: {
+    circuit?: CircuitSchema;
+    code?: string;
+    task_id?: string;
+    lesson_id?: string;
+    use_llm?: boolean;
+  }) =>
+    requestJson<ExplainCircuitResponse>('/tutor/explain-circuit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  askTutor: (payload: {
+    learner_id?: string;
+    question: string;
+    circuit?: CircuitSchema;
+    code?: string;
+    task_id?: string;
+    lesson_id?: string;
+    use_llm?: boolean;
+  }) =>
+    requestJson<TutorAskResponse>('/tutor/ask', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listAlgorithms: (query?: string, difficultyTier?: string) => {
+    const params = new URLSearchParams();
+    if (query) params.set('q', query);
+    if (difficultyTier) params.set('difficulty_tier', difficultyTier);
+    const qs = params.toString();
+    return requestJson<AlgorithmDemoSpec[]>(`/algorithms${qs ? `?${qs}` : ''}`);
+  },
+
+  getAlgorithm: (algorithmId: string) =>
+    requestJson<AlgorithmDemoSpec>(`/algorithms/${encodeURIComponent(algorithmId)}`),
+
+  simulateAlgorithm: (
+    algorithmId: string,
+    payload: { params?: number[]; shots?: number; noise_rate?: number; seed?: number }
+  ) =>
+    requestJson<AlgorithmSimulationResponse>(
+      `/algorithms/${encodeURIComponent(algorithmId)}/simulate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  getInstructorAnalytics: () => requestJson<InstructorAnalyticsResponse>('/instructor/analytics'),
 
   submitAttempt: (
     learnerId: string,

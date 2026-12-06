@@ -3,7 +3,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { CodeEditor } from '@/components/CodeEditor';
-import { LearningAnalytics } from '@/components/LearningAnalytics';
+import {
+  InstructorCohortAnalytics,
+  LearningAnalytics,
+} from '@/components/LearningAnalytics';
+import { LessonPlayer } from '@/components/LessonPlayer';
+import { QuantumVisualLab } from '@/components/QuantumVisualLab';
+import { AlgorithmPlayground } from '@/components/AlgorithmPlayground';
+import { QuantumTutorPanel } from '@/components/QuantumTutorPanel';
 import { CircuitBuilder } from '@/components/circuit/CircuitBuilder';
 import type { CircuitSchema } from '@/lib/apiClient';
 import {
@@ -17,7 +24,10 @@ import {
   CurriculumResponse,
   ExperienceLevel,
   GeneratedChallengeRecord,
+  getStoredRole,
   getStoredToken,
+  HintResponse,
+  InstructorAnalyticsResponse,
   LearnerProfileResponse,
   LearnerSummary,
   MasteryStatus,
@@ -27,6 +37,7 @@ import {
   RecommendationResponse,
   ReplayEvaluationMetrics,
   SESSION_STORAGE_KEYS,
+  SolutionResponse,
   TaskSpecSummary,
 } from '@/lib/adaptiveClient';
 
@@ -58,10 +69,18 @@ export default function LearningMode() {
   const [learners, setLearners] = useState<LearnerSummary[]>([]);
   const [activeLearnerId, setActiveLearnerId] = useState<string>('');
   const [authUsername, setAuthUsername] = useState<string | null>(null);
+  const [userRole, setUserRole] = useState<'learner' | 'instructor' | 'researcher' | 'admin' | null>(
+    null
+  );
+  const [workspaceMode, setWorkspaceMode] = useState<
+    'challenges' | 'lessons' | 'visualizations' | 'algorithms' | 'tutor'
+  >('challenges');
+  const [focusedLessonId, setFocusedLessonId] = useState<string | undefined>(undefined);
   const [profile, setProfile] = useState<LearnerProfileResponse | null>(null);
   const [recommendations, setRecommendations] = useState<RecommendationResponse | null>(null);
   const [attempts, setAttempts] = useState<AttemptRecord[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsDashboardResponse | null>(null);
+  const [cohortAnalytics, setCohortAnalytics] = useState<InstructorAnalyticsResponse | null>(null);
   const [replayMetrics, setReplayMetrics] = useState<ReplayEvaluationMetrics | null>(null);
   const [experiments, setExperiments] = useState<Phase3ExperimentsResponse | null>(null);
 
@@ -71,6 +90,10 @@ export default function LearningMode() {
   const [codeDraft, setCodeDraft] = useState<string>('circuit = QuantumCircuit(1, 1)\n');
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [revealedHints, setRevealedHints] = useState<number>(0);
+  const [hintResponses, setHintResponses] = useState<HintResponse[]>([]);
+  const [solutionResponse, setSolutionResponse] = useState<SolutionResponse | null>(null);
+  const [isRequestingHint, setIsRequestingHint] = useState(false);
+  const [isRevealingSolution, setIsRevealingSolution] = useState(false);
   const [taskStartedAt, setTaskStartedAt] = useState<number>(Date.now());
   const [lastSubmission, setLastSubmission] = useState<AttemptSubmissionResponse | null>(null);
 
@@ -79,7 +102,9 @@ export default function LearningMode() {
   const [generatedPreview, setGeneratedPreview] = useState<GeneratedChallengeRecord | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
 
-  const [rightTab, setRightTab] = useState<'analytics' | 'mastery' | 'history' | 'baseline'>('analytics');
+  const [rightTab, setRightTab] = useState<
+    'analytics' | 'mastery' | 'history' | 'baseline' | 'cohort'
+  >('analytics');
   const [expandedRecId, setExpandedRecId] = useState<string | null>(null);
   const [expandedConceptId, setExpandedConceptId] = useState<string | null>(null);
 
@@ -119,6 +144,8 @@ export default function LearningMode() {
     setSubmissionMode(task.task_type === 'code' ? 'code' : 'circuit');
     setSelectedOption(null);
     setRevealedHints(0);
+    setHintResponses([]);
+    setSolutionResponse(null);
     setTaskStartedAt(Date.now());
     setLastSubmission(null);
     setError(null);
@@ -163,15 +190,26 @@ export default function LearningMode() {
       setError(null);
       try {
         const storedToken = getStoredToken();
+        const storedRole = getStoredRole();
         const storedLearnerId =
           typeof window !== 'undefined'
             ? localStorage.getItem(SESSION_STORAGE_KEYS.learnerId)
             : null;
+        if (mounted && storedRole) {
+          setUserRole(storedRole);
+        }
         if (storedToken) {
           try {
             const me = await AdaptiveAPI.me();
             if (mounted) {
               setAuthUsername(me.username);
+              setUserRole(me.role);
+            }
+            if (me.role === 'instructor' || me.role === 'researcher' || me.role === 'admin') {
+              const cohort = await AdaptiveAPI.getInstructorAnalytics();
+              if (mounted) {
+                setCohortAnalytics(cohort);
+              }
             }
           } catch {
             clearAuthSession();
@@ -261,6 +299,49 @@ export default function LearningMode() {
     }
     clearAuthSession();
     setAuthUsername(null);
+    setUserRole(null);
+    setCohortAnalytics(null);
+  };
+
+  const handleRequestHint = async () => {
+    if (!activeTask) return;
+    const maxHints = activeTask.hint_count ?? 3;
+    const nextLevel = Math.min(maxHints, hintResponses.length + 1);
+    setIsRequestingHint(true);
+    setError(null);
+    try {
+      const hintRes = await AdaptiveAPI.requestHint(activeTask.task_id, {
+        learner_id: activeLearnerId || undefined,
+        level: nextLevel,
+        use_llm: false,
+      });
+      setHintResponses((prev) => {
+        if (prev.some((h) => h.level === hintRes.level)) return prev;
+        return [...prev, hintRes];
+      });
+      setRevealedHints(hintRes.hints_used_total);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to fetch progressive hint.');
+    } finally {
+      setIsRequestingHint(false);
+    }
+  };
+
+  const handleRevealSolution = async () => {
+    if (!activeTask) return;
+    setIsRevealingSolution(true);
+    setError(null);
+    try {
+      const solRes = await AdaptiveAPI.revealSolution(
+        activeTask.task_id,
+        activeLearnerId || undefined
+      );
+      setSolutionResponse(solRes);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to check solution availability.');
+    } finally {
+      setIsRevealingSolution(false);
+    }
   };
 
   const handleGenerateChallenge = async () => {
@@ -476,7 +557,88 @@ export default function LearningMode() {
         </div>
       )}
 
+      {/* Phase 3 Multi-Modal Learning Mode Bar */}
+      <nav className="border-b border-borders bg-panels/60 px-4 py-2 flex flex-wrap gap-2 items-center justify-between">
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              ['challenges', 'Adaptive Challenges'],
+              ['lessons', 'Structured Lessons (9)'],
+              ['visualizations', 'Interactive Visual Lab'],
+              ['algorithms', 'Algorithm Library (8)'],
+              ['tutor', 'AI Quantum Tutor'],
+            ] as const
+          ).map(([modeKey, modeLabel]) => (
+            <button
+              key={modeKey}
+              type="button"
+              onClick={() => setWorkspaceMode(modeKey)}
+              className={`px-3 py-1.5 rounded text-xs font-medium border transition-colors ${
+                workspaceMode === modeKey
+                  ? 'bg-primary text-background border-primary'
+                  : 'bg-background text-muted border-borders hover:text-textMain'
+              }`}
+            >
+              {modeLabel}
+            </button>
+          ))}
+        </div>
+        {userRole && (
+          <span className="text-[11px] font-mono text-muted">
+            role: <span className="text-primary">{userRole}</span>
+          </span>
+        )}
+      </nav>
+
+      {workspaceMode === 'lessons' && (
+        <div className="flex-1 p-4 overflow-y-auto">
+          <LessonPlayer
+            learnerId={activeLearnerId}
+            initialLessonId={focusedLessonId}
+            onOpenChallenge={(taskId) => {
+              const found = tasksById[taskId];
+              if (found) selectTask(found);
+              setWorkspaceMode('challenges');
+            }}
+            onProgressUpdated={() => {
+              if (activeLearnerId) loadLearnerData(activeLearnerId);
+            }}
+          />
+        </div>
+      )}
+
+      {workspaceMode === 'visualizations' && (
+        <div className="flex-1 p-4 overflow-y-auto">
+          <QuantumVisualLab />
+        </div>
+      )}
+
+      {workspaceMode === 'algorithms' && (
+        <div className="flex-1 p-4 overflow-y-auto">
+          <AlgorithmPlayground
+            onPracticeChallenge={(taskId) => {
+              const found = tasksById[taskId];
+              if (found) selectTask(found);
+              setWorkspaceMode('challenges');
+            }}
+          />
+        </div>
+      )}
+
+      {workspaceMode === 'tutor' && (
+        <div className="flex-1 p-4 overflow-y-auto max-w-4xl w-full mx-auto">
+          <QuantumTutorPanel
+            learnerId={activeLearnerId || undefined}
+            circuit={submissionMode === 'circuit' ? circuitDraft : null}
+            code={submissionMode === 'code' ? codeDraft : undefined}
+            taskId={activeTask?.task_id}
+            lessonId={focusedLessonId}
+          />
+        </div>
+      )}
+
       {/* Main 3-Column Adaptive Workspace */}
+      {workspaceMode === 'challenges' && (
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 overflow-y-auto">
         {/* Left Column: Profile, Recommendations, Challenge Generator, Tasks */}
         <aside className="lg:col-span-3 flex flex-col gap-4">
@@ -600,6 +762,15 @@ export default function LearningMode() {
 
                   <button
                     onClick={() => {
+                      if (item.activity_type === 'lesson' && item.lesson_id) {
+                        setFocusedLessonId(item.lesson_id);
+                        setWorkspaceMode('lessons');
+                        return;
+                      }
+                      if (item.activity_type === 'algorithm') {
+                        setWorkspaceMode('algorithms');
+                        return;
+                      }
                       const found = tasksById[item.task_id];
                       if (found) selectTask(found);
                     }}
@@ -609,6 +780,7 @@ export default function LearningMode() {
                       {item.title}
                     </div>
                     <div className="text-xs text-muted mt-0.5">
+                      {item.activity_type ? `[${item.activity_type}] ` : ''}
                       {item.concept_name} · L{item.difficulty} · {item.task_type}
                     </div>
                   </button>
@@ -697,32 +869,98 @@ export default function LearningMode() {
                   <h1 className="text-lg font-semibold text-textMain">{activeTask.title}</h1>
                 </div>
 
-                {activeTask.hints.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {(activeTask.hint_count ?? activeTask.hints.length ?? 3) > 0 && (
+                    <button
+                      onClick={handleRequestHint}
+                      disabled={
+                        isRequestingHint ||
+                        hintResponses.length >= (activeTask.hint_count ?? activeTask.hints.length ?? 3)
+                      }
+                      className="btn-secondary text-xs py-1.5 px-3 disabled:opacity-50"
+                    >
+                      {isRequestingHint
+                        ? 'Fetching Hint...'
+                        : `Request Hint (${hintResponses.length}/${
+                            activeTask.hint_count ?? activeTask.hints.length ?? 3
+                          })`}
+                    </button>
+                  )}
                   <button
-                    onClick={() =>
-                      setRevealedHints((h) => Math.min(activeTask.hints.length, h + 1))
-                    }
-                    disabled={revealedHints >= activeTask.hints.length}
+                    onClick={handleRevealSolution}
+                    disabled={isRevealingSolution}
                     className="btn-secondary text-xs py-1.5 px-3 disabled:opacity-50"
                   >
-                    Reveal Hint ({revealedHints}/{activeTask.hints.length})
+                    {isRevealingSolution ? 'Checking...' : 'Solution'}
                   </button>
-                )}
+                </div>
               </div>
 
               <p className="text-sm text-textMain leading-relaxed">{activeTask.prompt}</p>
 
-              {revealedHints > 0 && (
+              {(activeTask.expected_behavior ||
+                (activeTask.visible_test_cases && activeTask.visible_test_cases.length > 0)) && (
+                <div className="bg-background border border-borders rounded p-3 text-xs space-y-1.5">
+                  {activeTask.expected_behavior && (
+                    <p className="text-muted">
+                      <span className="font-semibold text-textMain">Expected Behavior: </span>
+                      {activeTask.expected_behavior}
+                    </p>
+                  )}
+                  {activeTask.visible_test_cases && activeTask.visible_test_cases.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {activeTask.visible_test_cases.map((tc) => (
+                        <span
+                          key={tc.case_id}
+                          className="px-2 py-0.5 rounded bg-panels border border-borders text-[11px] text-muted"
+                        >
+                          Visible test: {tc.name}
+                        </span>
+                      ))}
+                      {(activeTask.hidden_test_count ?? 0) > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-primary/15 border border-primary/30 text-[11px] text-primary">
+                          +{activeTask.hidden_test_count} hidden simulator test(s)
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {hintResponses.length > 0 && (
                 <div className="bg-warning/10 border border-warning/30 rounded p-3 space-y-1.5">
                   <div className="text-xs font-semibold text-warning">
-                    Hints Used: {revealedHints} (hint penalty: -
-                    {(Math.min(0.32, revealedHints * 0.08) * 100).toFixed(0)}% max mastery credit)
+                    Progressive Hints Used: {hintResponses[hintResponses.length - 1].hints_used_total}{' '}
+                    (penalty: -{hintResponses[hintResponses.length - 1].score_penalty_percent}% max mastery credit)
                   </div>
-                  {activeTask.hints.slice(0, revealedHints).map((hint, idx) => (
-                    <p key={idx} className="text-xs text-textMain">
-                      {idx + 1}. {hint}
+                  {hintResponses.map((h) => (
+                    <p key={h.level} className="text-xs text-textMain">
+                      Level {h.level}: {h.hint_text}
                     </p>
                   ))}
+                </div>
+              )}
+
+              {solutionResponse && (
+                <div
+                  className={`border rounded p-3 text-xs space-y-2 ${
+                    solutionResponse.unlocked
+                      ? 'bg-success/10 border-success/40'
+                      : 'bg-background border-borders'
+                  }`}
+                >
+                  <div className="font-semibold text-textMain">
+                    {solutionResponse.unlocked ? 'Verified Solution Unlocked' : 'Solution Locked'}
+                  </div>
+                  <p className="text-muted">{solutionResponse.message}</p>
+                  {solutionResponse.unlocked && solutionResponse.explanation && (
+                    <p className="text-textMain">{solutionResponse.explanation}</p>
+                  )}
+                  {solutionResponse.unlocked && solutionResponse.solution_code && (
+                    <pre className="p-2 rounded bg-background border border-borders font-mono text-[11px] overflow-x-auto">
+                      {solutionResponse.solution_code}
+                    </pre>
+                  )}
                 </div>
               )}
 
@@ -871,7 +1109,16 @@ export default function LearningMode() {
                 {lastSubmission.attempt.evaluation.feedback}
               </p>
 
-              {/* Detected Misconception Diagnosis (Feature 3) */}
+              {/* Detected Misconception Diagnosis (Feature 3 & D) */}
+              {lastSubmission.diagnosis_status === 'insufficient_evidence' &&
+                lastSubmission.detected_misconceptions.length === 0 &&
+                !lastSubmission.attempt.passed && (
+                  <div className="mb-3 p-2.5 rounded bg-background border border-borders text-xs text-muted">
+                    <span className="font-semibold text-textMain">Diagnosis: Insufficient Evidence — </span>
+                    This attempt did not match a specific recurring misconception signature, so QORA avoided guessing a false misconception. Use a progressive hint or ask the AI Quantum Tutor for step-by-step guidance.
+                  </div>
+                )}
+
               {lastSubmission.detected_misconceptions.length > 0 && (
                 <div className="mb-3 space-y-2">
                   {lastSubmission.detected_misconceptions.map((mis, idx) => (
@@ -893,6 +1140,29 @@ export default function LearningMode() {
                   ))}
                 </div>
               )}
+
+              {lastSubmission.attempt.evaluation.test_results &&
+                lastSubmission.attempt.evaluation.test_results.length > 0 && (
+                  <div className="mb-3 space-y-1">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                      Visible &amp; Hidden Simulator Tests (
+                      {lastSubmission.attempt.evaluation.earned_points ??
+                        Math.round(lastSubmission.attempt.score * 100)}
+                      /{lastSubmission.attempt.evaluation.max_score ?? 100} pts)
+                    </div>
+                    {lastSubmission.attempt.evaluation.test_results.map((tr) => (
+                      <div key={tr.case_id} className="text-xs flex items-center gap-2 font-mono">
+                        <span className={tr.passed ? 'text-success' : 'text-error'}>
+                          {tr.passed ? '[PASS]' : '[FAIL]'}
+                        </span>
+                        <span className="text-textMain">
+                          [{tr.visibility}] {tr.name}:
+                        </span>
+                        <span className="text-muted">{tr.detail}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
               {lastSubmission.attempt.evaluation.checks.length > 0 && (
                 <div className="mb-3 space-y-1">
@@ -950,7 +1220,12 @@ export default function LearningMode() {
                 ['mastery', '9 Concepts'],
                 ['history', `Attempts (${attempts.length})`],
                 ['baseline', 'Experiments'],
-              ] as const
+                ...(userRole === 'instructor' || userRole === 'researcher' || userRole === 'admin'
+                  ? ([['cohort', 'Cohort']] as const)
+                  : []),
+              ] as Array<
+                ['analytics' | 'mastery' | 'history' | 'baseline' | 'cohort', string]
+              >
             ).map(([tabKey, label]) => (
               <button
                 key={tabKey}
@@ -1146,7 +1421,7 @@ export default function LearningMode() {
                   <div className="flex items-center justify-between">
                     <div>
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-primary">
-                        Experiments 1–4 Suite
+                        Experiments 1–5 Suite
                       </h3>
                       <p className="text-[11px] text-muted mt-0.5">
                         Reproducible Phase 3 evaluation (seed=42)
@@ -1157,7 +1432,7 @@ export default function LearningMode() {
                       disabled={isBenchmarking}
                       className="btn-primary text-xs py-1.5 px-3 disabled:opacity-50"
                     >
-                      {isBenchmarking ? 'Running...' : 'Run Experiments 1–4'}
+                      {isBenchmarking ? 'Running...' : 'Run Experiments 1–5'}
                     </button>
                   </div>
 
@@ -1212,12 +1487,28 @@ export default function LearningMode() {
                         Reject Bad: {(experiments.experiment_3_challenge_validation.invalid_candidate_rejection_rate * 100).toFixed(0)}%
                       </div>
 
-                      <div className="p-2 bg-panels rounded border border-borders text-[11px]">
-                        <div className="font-semibold text-textMain mb-1">
-                          Exp 4: Personalized Recommendation Quality
+                      <div className="p-2 bg-panels rounded border border-borders text-[11px] space-y-1">
+                        <div className="font-semibold text-textMain">
+                          Exp 4: Rule-Based vs BKT Mastery Prediction (
+                          {experiments.experiment_4_mastery_prediction.total_predictions} preds)
+                        </div>
+                        <div className="font-mono text-muted">
+                          Rule Acc: {(experiments.experiment_4_mastery_prediction.rule_based_accuracy * 100).toFixed(1)}%
+                          (ECE {experiments.experiment_4_mastery_prediction.rule_based_ece.toFixed(3)}) |
+                          BKT Acc: {(experiments.experiment_4_mastery_prediction.bkt_accuracy * 100).toFixed(1)}%
+                          (ECE {experiments.experiment_4_mastery_prediction.bkt_ece.toFixed(3)})
                         </div>
                         <p className="text-muted">
-                          {experiments.experiment_4_recommendation_quality.summary}
+                          {experiments.experiment_4_mastery_prediction.summary}
+                        </p>
+                      </div>
+
+                      <div className="p-2 bg-panels rounded border border-borders text-[11px]">
+                        <div className="font-semibold text-textMain mb-1">
+                          Exp 5: Personalized Recommendation Quality
+                        </div>
+                        <p className="text-muted">
+                          {experiments.experiment_5_recommendation_quality.summary}
                         </p>
                       </div>
                     </div>
@@ -1225,9 +1516,12 @@ export default function LearningMode() {
                 </div>
               </div>
             )}
+
+            {rightTab === 'cohort' && <InstructorCohortAnalytics data={cohortAnalytics} />}
           </div>
         </section>
       </div>
+      )}
     </div>
   );
 }

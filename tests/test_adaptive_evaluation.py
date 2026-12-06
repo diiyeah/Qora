@@ -98,13 +98,18 @@ def test_all_four_phase3_experiments_and_api_endpoint() -> None:
     assert full.experiment_3_challenge_validation.schema_validation_rate == 1.0
     assert full.experiment_3_challenge_validation.simulation_success_rate == 1.0
     assert full.experiment_3_challenge_validation.invalid_candidate_rejection_rate == 1.0
-    exp4_policies = {
-        p.policy_name: p for p in full.experiment_4_recommendation_quality.policies
+    assert full.experiment_3_challenge_validation.difficulty_appropriateness_rate == 1.0
+    assert full.experiment_4_mastery_prediction.total_predictions > 0
+    assert 0.0 <= full.experiment_4_mastery_prediction.rule_based_accuracy <= 1.0
+    assert 0.0 <= full.experiment_4_mastery_prediction.bkt_accuracy <= 1.0
+    assert full.experiment_4_mastery_prediction.summary
+    exp5_policies = {
+        p.policy_name: p for p in full.experiment_5_recommendation_quality.policies
     }
-    assert exp4_policies["rule_based_recommender"].target_gap_hit_rate == 1.0
+    assert exp5_policies["rule_based_recommender"].target_gap_hit_rate == 1.0
     assert (
-        exp4_policies["rule_based_recommender"].target_gap_hit_rate
-        > exp4_policies["static_fixed_sequence"].target_gap_hit_rate
+        exp5_policies["rule_based_recommender"].target_gap_hit_rate
+        > exp5_policies["static_fixed_sequence"].target_gap_hit_rate
     )
 
     with TestClient(app) as client:
@@ -116,3 +121,5 @@ def test_all_four_phase3_experiments_and_api_endpoint() -> None:
         body = api_resp.json()
         assert len(body["experiment_1_adaptive_effectiveness"]["policies"]) == 4
         assert body["experiment_3_challenge_validation"]["invalid_candidate_rejection_rate"] == 1.0
+        assert "experiment_4_mastery_prediction" in body
+        assert "experiment_5_recommendation_quality" in body

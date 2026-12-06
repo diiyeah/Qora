@@ -30,8 +30,22 @@ export interface SimulateRequest {
 export interface SimulateResponse {
   counts: Record<string, number>;
   probabilities: Record<string, number>;
+  ideal_probabilities?: Record<string, number>;
   statevector: Array<[number, number]>;
   per_gate_states?: any;
+  step_traces?: Array<{
+    step: number;
+    gate: string;
+    qubits: number[];
+    params?: number[];
+    probabilities: Record<string, number>;
+    bloch_vectors: Array<{ theta: number; phi: number; r: number }>;
+  }>;
+  metrics?: Record<string, any>;
+  noise_analysis?: {
+    hellinger_fidelity?: number;
+    tvd?: number;
+  } | null;
   backend_info: any;
 }
 

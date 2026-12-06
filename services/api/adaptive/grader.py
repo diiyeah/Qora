@@ -1,4 +1,4 @@
-"""Deterministic quantum circuit, code, and assessment grader for adaptive learning tasks."""
+"""Deterministic quantum circuit, code, and assessment grader with visible and hidden test cases."""
 
 import math
 from typing import Any, Literal, Mapping
@@ -6,11 +6,11 @@ from typing import Any, Literal, Mapping
 import numpy as np
 from pydantic import ValidationError
 from qiskit import QuantumCircuit
-from qiskit.quantum_info import Statevector
+from qiskit.quantum_info import Statevector, partial_trace
 
-from packages.schema.adaptive import EvaluationFeedback, SubmitAttemptRequest
-from packages.schema.models import Circuit
-from services.api.adaptive.curriculum import InternalTaskSpec
+from packages.schema.adaptive import EvaluationFeedback, SubmitAttemptRequest, TestCaseResult
+from packages.schema.models import Circuit, Gate
+from services.api.adaptive.curriculum import InternalTaskSpec, TestCaseSpec
 from services.api.analyze.metrics import analyze_circuit
 from services.api.convert.qiskit import schema_to_qiskit
 from services.api.errors import PlatformError
@@ -46,15 +46,93 @@ def _qiskit_probs_to_wire_dict(
     return out
 
 
-def circuit_without_measurements(circuit: Circuit) -> QuantumCircuit:
+def circuit_without_measurements(
+    circuit: Circuit,
+    *,
+    prepend_gates: tuple[Gate, ...] = (),
+) -> QuantumCircuit:
+    combined_gates = list(prepend_gates) + list(circuit.gates)
+    # Re-index layers sequentially when prepending hidden initial state prep
+    if prepend_gates:
+        offset = max((g.layer for g in prepend_gates), default=0) + 1
+        combined_gates = list(prepend_gates) + [
+            Gate(name=g.name, qubits=list(g.qubits), params=list(g.params), layer=g.layer + offset)
+            for g in circuit.gates
+        ]
     unmeasured = Circuit(
         num_qubits=circuit.num_qubits,
         num_clbits=0,
-        gates=circuit.gates,
+        gates=combined_gates,
         measurements=[],
         metadata=circuit.metadata,
     )
     return schema_to_qiskit(unmeasured)
+
+
+def _run_test_case(
+    tc: TestCaseSpec,
+    circuit: Circuit,
+) -> tuple[TestCaseResult, float | None, float | None]:
+    """Evaluate a single visible or hidden test case deterministically without leaking hidden expectations."""
+    qc = circuit_without_measurements(circuit, prepend_gates=tc.initial_gates)
+    sv = Statevector.from_instruction(qc)
+    actual_data = np.asarray(sv.data, dtype=np.complex128)
+    actual_probs = _qiskit_probs_to_wire_dict(
+        np.asarray(sv.probabilities(), dtype=np.float64),
+        circuit.num_qubits,
+    )
+
+    fidelity: float | None = None
+    tvd: float | None = None
+    passed = True
+    details: list[str] = []
+
+    if tc.target_state_wire is not None:
+        target_vec = _wire_dict_to_qiskit_vector(tc.target_state_wire, circuit.num_qubits)
+        overlap = complex(np.vdot(target_vec, actual_data))
+        fidelity = float(min(1.0, max(0.0, abs(overlap) ** 2)))
+        fid_ok = fidelity >= tc.min_fidelity
+        passed = passed and fid_ok
+        if tc.visibility == "visible":
+            details.append(f"State fidelity {fidelity:.4f} (min {tc.min_fidelity:.2f})")
+
+    if tc.target_probs_wire is not None:
+        all_keys = set(tc.target_probs_wire.keys()) | set(actual_probs.keys())
+        tvd = float(
+            round(
+                0.5 * sum(abs(tc.target_probs_wire.get(k, 0.0) - actual_probs.get(k, 0.0)) for k in all_keys),
+                6,
+            )
+        )
+        tvd_ok = tvd <= tc.max_tvd
+        passed = passed and tvd_ok
+        if tc.visibility == "visible":
+            details.append(f"Distribution TVD {tvd:.4f} (max {tc.max_tvd:.2f})")
+
+    if tc.require_entangled and circuit.num_qubits >= 2:
+        rho0 = partial_trace(sv, list(range(1, circuit.num_qubits)))
+        purity = float(np.real(np.trace(np.asarray(rho0.data) @ np.asarray(rho0.data))))
+        ent_ok = purity <= 0.65
+        passed = passed and ent_ok
+        if tc.visibility == "visible":
+            details.append(f"Reduced qubit purity {purity:.3f}")
+
+    if tc.visibility == "hidden":
+        msg = "Passed hidden verification test." if passed else "Failed hidden verification test."
+    else:
+        msg = "; ".join(details) if details else ("Passed." if passed else "Failed.")
+
+    return (
+        TestCaseResult(
+            case_id=tc.case_id,
+            name=tc.name if tc.visibility == "visible" else f"Hidden Test ({tc.case_id})",
+            visibility=tc.visibility,
+            passed=passed,
+            detail=msg,
+        ),
+        fidelity,
+        tvd,
+    )
 
 
 def grade_circuit_submission(
@@ -63,10 +141,11 @@ def grade_circuit_submission(
     *,
     submission_type: Literal["circuit", "code"] = "circuit",
 ) -> EvaluationFeedback:
-    """Evaluate a submitted Circuit against the task's quantum state, probability, and structural criteria."""
+    """Evaluate a submitted Circuit against structural constraints, visible tests, and hidden tests."""
     spec = task.verification
     metrics_data = analyze_circuit(circuit)["metrics"]
     checks: list[dict[str, Any]] = []
+    test_results: list[TestCaseResult] = []
     gate_names = {g.name.lower() for g in circuit.gates}
 
     if spec.num_qubits is not None and circuit.num_qubits != spec.num_qubits:
@@ -80,6 +159,8 @@ def grade_circuit_submission(
         return EvaluationFeedback(
             passed=False,
             score=0.0,
+            max_score=task.summary.max_score,
+            earned_points=0.0,
             submission_type=submission_type,
             feedback=f"Circuit must use {spec.num_qubits} qubit(s), but received {circuit.num_qubits}.",
             circuit_metrics=metrics_data,
@@ -161,6 +242,19 @@ def grade_circuit_submission(
         structural_ok = structural_ok and cnot_ok
 
     qc = circuit_without_measurements(circuit)
+    qiskit_depth = int(qc.depth())
+    metrics_data["qiskit_depth"] = qiskit_depth
+    if spec.max_depth is not None:
+        depth_ok = qiskit_depth <= spec.max_depth
+        checks.append(
+            {
+                "name": "max_depth",
+                "passed": depth_ok,
+                "detail": f"Circuit depth {qiskit_depth} <= {spec.max_depth}." if depth_ok else f"Circuit depth too high ({qiskit_depth} > {spec.max_depth}).",
+            }
+        )
+        structural_ok = structural_ok and depth_ok
+
     sv = Statevector.from_instruction(qc)
     actual_data = np.asarray(sv.data, dtype=np.complex128)
     actual_probs = _qiskit_probs_to_wire_dict(
@@ -203,15 +297,27 @@ def grade_circuit_submission(
         )
         quantum_ok = quantum_ok and prob_ok
 
-    passed = structural_ok and quantum_ok
+    # Execute visible and hidden test cases (if present)
+    all_tests_ok = True
+    for tc in spec.test_cases:
+        tc_res, tc_fid, tc_tvd = _run_test_case(tc, circuit)
+        test_results.append(tc_res)
+        all_tests_ok = all_tests_ok and tc_res.passed
+        if state_fidelity is None and tc_fid is not None:
+            state_fidelity = tc_fid
+        if measurement_tvd is None and tc_tvd is not None:
+            measurement_tvd = tc_tvd
+
+    passed = structural_ok and quantum_ok and all_tests_ok
 
     if passed:
         score = 1.0
         feedback = f"Passed! {spec.solution_explanation}"
         suggested_improvement = None
     else:
-        passed_checks = sum(1 for c in checks if c["passed"])
-        check_ratio = passed_checks / max(1, len(checks))
+        passed_checks = sum(1 for c in checks if c["passed"]) + sum(1 for t in test_results if t.passed)
+        total_checks = max(1, len(checks) + len(test_results))
+        check_ratio = passed_checks / total_checks
         quantum_signal = (
             state_fidelity
             if state_fidelity is not None
@@ -219,18 +325,25 @@ def grade_circuit_submission(
         )
         score = round(min(0.45, 0.25 * check_ratio + 0.20 * quantum_signal), 4)
         failed_details = [str(c["detail"]) for c in checks if not c["passed"]]
-        feedback = "Not quite yet: " + " ".join(failed_details)
-        suggested_improvement = task.summary.hints[0] if task.summary.hints else None
+        failed_tests = [f"{t.name}: {t.detail}" for t in test_results if not t.passed]
+        feedback = "Not quite yet: " + " ".join(failed_details + failed_tests)
+        suggested_improvement = (
+            "Request a progressive hint or inspect gate order and measurement wiring."
+        )
 
+    earned_points = round(score * task.summary.max_score, 2)
     return EvaluationFeedback(
         passed=passed,
         score=score,
+        max_score=task.summary.max_score,
+        earned_points=earned_points,
         submission_type=submission_type,
         feedback=feedback,
         state_fidelity=round(state_fidelity, 6) if state_fidelity is not None else None,
         measurement_tvd=measurement_tvd,
         circuit_metrics=metrics_data,
         checks=checks,
+        test_results=test_results,
         compiled_circuit=circuit if submission_type == "code" else None,
         suggested_improvement=suggested_improvement,
     )
@@ -307,16 +420,27 @@ def evaluate_attempt_submission(
         feedback = (
             f"Correct! {task.verification.solution_explanation}"
             if passed
-            else "Incorrect choice. Review the misconception diagnosis and hint below."
+            else "Incorrect choice. Review the misconception diagnosis or request a hint."
         )
         return (
             EvaluationFeedback(
                 passed=passed,
                 score=score,
+                max_score=task.summary.max_score,
+                earned_points=round(score * task.summary.max_score, 2),
                 submission_type="assessment",
                 feedback=feedback,
                 checks=[{"name": "option_check", "passed": passed, "detail": feedback}],
-                suggested_improvement=None if passed else (task.summary.hints[0] if task.summary.hints else None),
+                test_results=[
+                    TestCaseResult(
+                        case_id="vis_mcq",
+                        name="Answer Key Check",
+                        visibility="visible",
+                        passed=passed,
+                        detail="Selected option matches expected answer." if passed else "Incorrect option.",
+                    )
+                ],
+                suggested_improvement=None if passed else "Request Hint Level 1 to narrow down the underlying concept.",
             ),
             None,
         )
@@ -344,6 +468,8 @@ def evaluate_attempt_submission(
         EvaluationFeedback(
             passed=passed_val,
             score=round(score_val, 4),
+            max_score=task.summary.max_score,
+            earned_points=round(score_val * task.summary.max_score, 2),
             submission_type=inferred_type,
             feedback=feedback,
             checks=[{"name": "explicit_outcome", "passed": passed_val, "detail": feedback}],

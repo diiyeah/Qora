@@ -1,10 +1,11 @@
-"""Transparent, deterministic rule-based mastery engine with BKT shadow comparator (Phase 3)."""
+"""Transparent, deterministic rule-based mastery engine with time-taken factor, BKT comparator, and adaptive difficulty."""
 
 from datetime import datetime, timezone
 import math
 
 from packages.schema.adaptive import (
     ConceptMasteryState,
+    ExperienceLevel,
     MasteryRuleBreakdown,
     MasteryRuleConfig,
     MasteryRuleTrace,
@@ -41,6 +42,28 @@ def status_display_label(mastery_score: float, attempt_count: int) -> str:
     if pct >= 40:
         return "Developing"
     return "Needs improvement"
+
+
+def recommend_difficulty_tier(
+    mastery_score: float,
+    attempt_count: int,
+    consecutive_failures: int,
+    *,
+    avg_duration_seconds: float = 0.0,
+    recent_hints: int = 0,
+) -> ExperienceLevel:
+    """Determine recommended difficulty tier (Feature B4) from mastery, attempts, hints, and time taken."""
+    if attempt_count == 0 or mastery_score < 0.40 or consecutive_failures >= 2:
+        return "beginner"
+    if mastery_score >= 0.78 and consecutive_failures == 0 and recent_hints <= 1:
+        if avg_duration_seconds <= 180.0:
+            return "advanced"
+        return "intermediate"
+    if mastery_score >= 0.40:
+        if avg_duration_seconds > 240.0 and mastery_score < 0.55:
+            return "beginner"
+        return "intermediate"
+    return "beginner"
 
 
 class RuleBasedMasteryEngine:
@@ -113,8 +136,9 @@ class RuleBasedMasteryEngine:
         hints_used: int,
         concept_weight: float,
         submitted_at: str,
+        duration_seconds: float = 0.0,
     ) -> tuple[ConceptMasteryState, MasteryRuleTrace]:
-        """Compute updated mastery state, BKT shadow estimate, and an auditable rule trace."""
+        """Compute updated mastery state, time-taken adjustment, BKT shadow estimate, and auditable trace."""
         event_time = parse_iso_timestamp(submitted_at)
         prior_mastery = state.mastery_score
         status_before = state.status
@@ -133,7 +157,18 @@ class RuleBasedMasteryEngine:
             if (hints_used > 0 and raw_clamped > 0.0)
             else 0.0
         )
-        effective_score = round(max(0.0, raw_clamped - hint_penalty), 4)
+
+        # Transparent time-taken adjustment when positive duration is logged
+        time_adjustment = 0.0
+        if passed and duration_seconds > 0.0:
+            if duration_seconds <= self.config.fast_solve_threshold_seconds and hints_used == 0:
+                time_adjustment = self.config.fast_solve_bonus
+                rules_triggered.append(f"FLUENT_SOLVE_BONUS(+{time_adjustment:.2f})")
+            elif duration_seconds >= self.config.slow_solve_threshold_seconds:
+                time_adjustment = -self.config.slow_solve_penalty
+                rules_triggered.append(f"HIGH_TIME_COST({time_adjustment:.2f})")
+
+        effective_score = round(min(1.0, max(0.0, raw_clamped - hint_penalty + time_adjustment)), 4)
         if hint_penalty > 0.0:
             rules_triggered.append(f"HINT_PENALTY(-{hint_penalty:.2f})")
 
@@ -200,6 +235,14 @@ class RuleBasedMasteryEngine:
         if status_after != status_before:
             rules_triggered.append(f"STATUS_CHANGE({status_before}->{status_after})")
 
+        rec_tier = recommend_difficulty_tier(
+            new_mastery,
+            new_attempt_count,
+            new_consec_fail,
+            avg_duration_seconds=duration_seconds,
+            recent_hints=hints_used,
+        )
+
         concept_name = CONCEPTS_BY_ID[state.concept_id].name if state.concept_id in CONCEPTS_BY_ID else state.concept_id
         outcome_label = "Passed" if passed else "Failed"
         explanation = (
@@ -213,6 +256,7 @@ class RuleBasedMasteryEngine:
             decay_applied=decay_delta,
             streak_bonus_last=streak_bonus,
             hint_penalty_last=hint_penalty,
+            time_adjustment_last=time_adjustment,
             last_effective_score=effective_score,
             rules_triggered=rules_triggered,
         )
@@ -233,6 +277,7 @@ class RuleBasedMasteryEngine:
             success_count=new_success_count,
             consecutive_successes=new_consec_success,
             consecutive_failures=new_consec_fail,
+            recommended_difficulty_tier=rec_tier,
             last_practiced_at=submitted_at,
             updated_at=submitted_at,
             rule_breakdown=breakdown,
@@ -247,6 +292,7 @@ class RuleBasedMasteryEngine:
             decayed_prior=decayed_prior,
             raw_score=raw_clamped,
             hint_penalty=round(hint_penalty, 4),
+            time_adjustment=round(time_adjustment, 4),
             effective_score=effective_score,
             difficulty_factor=difficulty_factor,
             learning_rate=learning_rate,

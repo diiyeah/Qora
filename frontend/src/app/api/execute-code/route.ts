@@ -1,49 +1,37 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { getBackendBaseUrl, normalizeBackendName } from '@/lib/backendProxy';
 
-export async function POST(request: Request) {
+export async function POST(req: NextRequest) {
+  const body = await req.json();
+  const payload = {
+    code: String(body?.code || ''),
+    framework: body?.framework || 'qiskit',
+    shots: Number(body?.shots ?? 1024),
+    backend: normalizeBackendName(body?.backend),
+  };
+  const targetUrl = `${getBackendBaseUrl()}/v1/sandbox/execute`;
   try {
-    const body = await request.json();
-    
-    // Simulate syntax error for demo if code contains "error"
-    if (body.code && body.code.includes('error')) {
-      return NextResponse.json(
-        { 
-          error: { 
-            type: "syntax", 
-            line: body.code.split('\n').findIndex((l: string) => l.includes('error')) + 1, 
-            message: "Syntax error in quantum code", 
-            details: {} 
-          } 
-        },
-        { status: 400 }
-      );
-    }
-
-    // Return a mock schema and results
-    return NextResponse.json({
-      circuit: {
-        num_qubits: 2,
-        num_clbits: 2,
-        gates: [
-          { name: "h", qubits: [0], layer: 0 },
-          { name: "cx", qubits: [0, 1], layer: 1 }
-        ],
-        measurements: [
-          { qubit: 0, clbit: 0 },
-          { qubit: 1, clbit: 1 }
-        ]
-      },
-      results: {
-        counts: { "00": 512, "11": 512 },
-        probabilities: { "00": 0.5, "11": 0.5 },
-        statevector: [[0.707, 0], [0, 0], [0, 0], [0.707, 0]],
-        backend_info: { name: "mock_execution", shots: body.shots || 1024 }
-      }
+    const response = await fetch(targetUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      cache: 'no-store',
     });
+    const text = await response.text();
+    const parsed = text ? JSON.parse(text) : {};
+    if (response.ok && parsed && parsed.circuit && !parsed.schema) {
+      return NextResponse.json({ ...parsed, schema: parsed.circuit }, { status: response.status });
+    }
+    return NextResponse.json(parsed, { status: response.status });
   } catch (error) {
     return NextResponse.json(
-      { error: { type: "invalid_request", message: "Failed to parse request" } },
-      { status: 400 }
+      {
+        error: {
+          type: 'backend_unavailable',
+          message: `Failed to reach QORA sandbox backend at ${targetUrl}: ${error instanceof Error ? error.message : String(error)}`,
+        },
+      },
+      { status: 503 }
     );
   }
 }

@@ -1,26 +1,13 @@
-import { NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { normalizeCircuitForBackend, proxyJsonPost } from '@/lib/backendProxy';
 
-export async function POST(request: Request) {
-  try {
-    const body = await request.json();
-    
-    // Mock metrics based on the circuit schema
-    return NextResponse.json({
-      metrics: {
-        total_gates: 2,
-        qubits: 2,
-        depth: 2,
-        cnot_count: 1,
-        gate_types: {
-          'h': 1,
-          'cx': 1
-        }
-      }
-    });
-  } catch (error) {
-    return NextResponse.json(
-      { error: { type: "invalid_request", message: "Failed to parse request" } },
-      { status: 400 }
-    );
-  }
+export async function POST(req: NextRequest) {
+  const body = await req.json();
+  const payload = {
+    circuit: normalizeCircuitForBackend(body?.circuit),
+    ideal_counts: body?.ideal_counts ?? null,
+    noisy_counts: body?.noisy_counts ?? null,
+    shots: body?.shots ?? null,
+  };
+  return proxyJsonPost('/v1/analyze', payload);
 }
