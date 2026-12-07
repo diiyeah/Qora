@@ -118,7 +118,10 @@ BACKENDS: dict[str, dict[str, Any]] = {
 def list_backends() -> dict[str, Any]:
     """List registered backends and whether this API process can run them now."""
     backends: list[dict[str, Any]] = []
-    installed_sdks = {"cirq": cirq_adapter.cirq, "pennylane": pennylane.qml}
+    installed_sdks = {
+        "cirq": getattr(cirq_adapter, "cirq", None),
+        "pennylane": getattr(pennylane, "qml", None),
+    }
     for backend in BACKENDS.values():
         result = {key: value for key, value in backend.items() if key not in {"module", "install_command"}}
         module = backend.get("module")
