@@ -485,7 +485,9 @@ def _create_windows_sandbox_job(proc: subprocess.Popen[str], limits: SandboxLimi
         # JOB_TIME, ACTIVE_PROCESS, PROCESS_MEMORY, JOB_MEMORY, and KILL_ON_JOB_CLOSE.
         info.BasicLimitInformation.LimitFlags = 0x0004 | 0x0008 | 0x0100 | 0x0200 | 0x2000
         info.BasicLimitInformation.PerJobUserTimeLimit = limits.max_cpu_seconds * 10_000_000
-        info.BasicLimitInformation.ActiveProcessLimit = 1
+        # Windows venv shims spawn the base interpreter as a child process (2 active processes).
+        is_venv_shim = getattr(sys, "_base_executable", sys.executable) != sys.executable
+        info.BasicLimitInformation.ActiveProcessLimit = 2 if is_venv_shim else 1
         info.ProcessMemoryLimit = limits.max_memory_mb * 1024 * 1024
         info.JobMemoryLimit = limits.max_memory_mb * 1024 * 1024
         if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
