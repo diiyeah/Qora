@@ -25,6 +25,10 @@ async function forwardToBackend(request: NextRequest, context: RouteContext) {
   if (contentType) {
     headers['Content-Type'] = contentType;
   }
+  const authorization = request.headers.get('authorization');
+  if (authorization) {
+    headers['Authorization'] = authorization;
+  }
 
   const init: RequestInit = {
     method: request.method,

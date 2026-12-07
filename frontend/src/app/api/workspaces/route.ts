@@ -3,12 +3,22 @@ import { NextResponse } from 'next/server';
 const BACKEND_URL = (process.env.QORA_API_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
 const fallbackWorkspaces: any[] = [];
 
-export async function GET() {
+export async function GET(request: Request) {
+  const authHeader = request.headers.get('authorization');
+  const reqUrl = new URL(request.url);
+  const queryString = reqUrl.search ? reqUrl.search : '';
   try {
-    const res = await fetch(`${BACKEND_URL}/v1/workspaces`, { cache: 'no-store' });
+    const res = await fetch(`${BACKEND_URL}/v1/workspaces${queryString}`, {
+      cache: 'no-store',
+      headers: authHeader ? { Authorization: authHeader } : undefined,
+    });
     if (res.ok) {
       const workspaces = await res.json();
       return NextResponse.json({ workspaces, persistent: true });
+    }
+    if (res.status === 401 || res.status === 403) {
+      const errBody = await res.json().catch(() => ({ error: { message: 'Unauthorized' } }));
+      return NextResponse.json(errBody, { status: res.status });
     }
   } catch {
     // Fallback to in-memory workspaces when FastAPI backend is not running
@@ -17,12 +27,16 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const authHeader = request.headers.get('authorization');
   try {
     const workspace = await request.json();
     try {
       const res = await fetch(`${BACKEND_URL}/v1/workspaces`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authHeader ? { Authorization: authHeader } : {}),
+        },
         body: JSON.stringify({
           name: workspace.name || 'Untitled Workspace',
           learner_id: workspace.learner_id || null,
@@ -34,6 +48,10 @@ export async function POST(request: Request) {
       if (res.ok) {
         const saved = await res.json();
         return NextResponse.json({ success: true, workspace: saved, persistent: true });
+      }
+      if (res.status === 401 || res.status === 403 || res.status === 422) {
+        const errBody = await res.json().catch(() => ({ error: { message: 'Request rejected' } }));
+        return NextResponse.json(errBody, { status: res.status });
       }
     } catch {
       // Fallback when FastAPI is unavailable

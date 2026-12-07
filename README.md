@@ -208,11 +208,13 @@ Phase 1 is fully complete for Member A. All implementation steps have been docum
 
 Phase 3 delivers persistent learner data, role-based authentication, structured lessons, interactive visualizations, hidden-test evaluation, deterministic AI tutoring, an 8-algorithm playground, cohort analytics, and Section 11 Experiments 1–4:
 
-- **Auth, RBAC & SQLite Migrations (`services/api/adaptive/auth.py`, `storage.py`)**: PBKDF2-HMAC-SHA256 password hashing and HS256 bearer session tokens (`/v1/auth/register`, `/v1/auth/login`, `/v1/auth/logout`, `/v1/auth/me`) supporting `learner` and `instructor` roles across versioned SQLite migrations (`users`, `learners`, `learning_sessions`, `concept_mastery`, `challenges`, `attempt_logs`, `misconceptions`, `recommendation_logs`, `lesson_progress`, `hint_usage_logs`, `workspaces`).
+- **Auth, RBAC, Ownership & SQLite Migrations (`services/api/adaptive/auth.py`, `storage.py`, `scripts/bootstrap_auth.py`)**: PBKDF2-HMAC-SHA256 password hashing and HS256 bearer session tokens (`/v1/auth/register`, `/v1/auth/login`, `/v1/auth/logout`, `/v1/auth/me`) across SQLite migrations `v1`–`v4` (`users`, `learners`, `learning_sessions`, `role_invites`, `concept_mastery`, `challenges`, `attempt_logs`, `misconceptions`, `recommendation_logs`, `lesson_progress`, `hint_usage_logs`, `workspaces`). Privileged `instructor`/`researcher`/`admin` onboarding requires hashed single/multi-use invite codes (`/v1/auth/invites` or `QORA_INSTRUCTOR_INVITE_CODE`) or CLI bootstrapping (`python -m scripts.bootstrap_auth`), enforces learner ownership checks on authenticated requests and optional `QORA_STRICT_AUTH=true` (while preserving scoped `demo-learner` guest compatibility when `QORA_ALLOW_DEMO_LEARNER=true`), and enforces strong `QORA_AUTH_SECRET` configuration when `QORA_ENV=production`.
 - **Structured 9-Concept Lessons (`services/api/adaptive/lessons.py`, `frontend/src/components/LessonPlayer.tsx`)**: Sequential 6-stage learning workflow (`Explanation -> Math -> Visualization -> Circuit -> Quiz -> Practice`) covering all 9 quantum concepts, persisted via `/v1/lessons*` with server-side quiz grading and gentle mastery updates.
 - **Hidden-Test Challenge Engine & Progressive 3-Level Hints (`services/api/adaptive/curriculum.py`, `grader.py`, `challenges.py`)**: Expands the 20-task curriculum with visible and server-only hidden test cases, `max_depth` constraints, target fidelity/TVD verification, `/v1/learning/challenges/{task_id}/hint`, and gated `/solution` reveal—never exposing reference solutions or hidden targets to client APIs or AI prompts.
 - **Transparent Rule-Based Mastery + BKT Comparator (`services/api/adaptive/mastery.py`, `bkt.py`)**: Computes 0–100% mastery with auditable `MasteryRuleTrace` factors (correctness, difficulty, progressive hint penalties, time-taken modifiers, streak/decay) alongside a modular BKT comparator and adaptive difficulty recommendation (`beginner | intermediate | advanced`).
-- **Deterministic AI Quantum Tutor (`services/api/tutor/assistant.py`, `explainer.py`, `provider.py`)**: Grounded step-by-step circuit explainer (`/v1/tutor/explain-circuit`) and circuit/mastery-aware tutor (`/v1/tutor/ask`) that execute with zero external keys and support an optional external LLM phrasing provider.
+- **Deterministic AI Quantum Tutor & Execution-Verified Repair (`services/api/tutor/assistant.py`, `explainer.py`, `repair.py`, `provider.py`)**: Grounded step-by-step circuit explainer (`/v1/tutor/explain-circuit`), circuit/mastery-aware tutor (`/v1/tutor/ask`), and execution-verified circuit repair/simplification engine (`/v1/tutor/repair`) that validates behavioral equivalence or task constraints on `AerSimulator` before returning any repaired circuit or diff, with optional external LLM phrasing and deterministic offline fallback.
+- **Dev Lab Controls & Adapter Parity (`frontend/src/app/development/page.tsx`, `GatePalette.tsx`, `CircuitCanvas.tsx`, `QuantumTutorPanel.tsx`, `cirq_adapter.py`, `pennylane.py`)**: Wired Undo/Redo (buttons + `Ctrl+Z`/`Ctrl+Y`), Aer noise toggle, side-by-side backend comparison with TVD and unavailability isolation, OpenQASM 2.0 export/preview, all 16 schema gates (`h, x, y, z, s, sdg, t, tdg, rx, ry, rz, p, cx, cz, swap, ccx`), persistent SQLite Saved Workspaces drawer with Bearer auth forwarding, and Verified Repair Preview / Apply / Reject (`POST /v1/tutor/repair`). Expanded `CirqAdapter` and `PennyLaneAdapter` to support all 16 contract gates cleanly (with `pennylane_default.qubit` explicitly preserving `supports_noise=False`).
+- **Defense-in-Depth Sandbox (`services/api/sandbox/execute.py`, `docker-compose.yml`)**: Enforces Python AST allowlisting (approved `qiskit`/`math`/`cmath`/`numpy` imports, allowlisted callables, attribute/dunder blocking, pre-execution qubit/operation/exponent checks) inside an isolated `-I` subprocess using per-run `0o700` temp directories, stripped secret environment variables, output caps, process-tree termination on timeout, POSIX `resource.setrlimit` (`RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_FSIZE`, `RLIMIT_NOFILE`) on Linux/Docker, and Compose container caps (`no-new-privileges`, `cap_drop: [ALL]`, `pids_limit`, `mem_limit`, `/tmp` `tmpfs`). *(On Windows dev hosts, POSIX `rlimit`/`killpg` are unavailable natively; isolated `-I`, env stripping, temp dir isolation, `CREATE_NEW_PROCESS_GROUP` + `taskkill`, and circuit bounds apply.)*
 - **Misconception Detection Across 9 Categories + `insufficient_evidence` (`services/api/adaptive/misconceptions.py`)**: Diagnoses recurring conceptual errors via counterfactual circuit tests (including rotation angle confusion, statevector amplitude/order errors, and missing oracle interference) while explicitly returning `insufficient_evidence` instead of false positives when diagnostic evidence is absent.
 - **Interactive Quantum Visual Lab & 8-Algorithm Library (`services/api/adaptive/algorithms.py`, `QuantumVisualLab.tsx`, `AlgorithmPlayground.tsx`)**: Real `AerSimulator`-backed visualizations (Superposition, Measurement, Bloch sphere, Entanglement, Interference, Gate transforms, Decoherence, Grover, QFT) and a searchable 8-algorithm playground (Bell, Teleportation, Deutsch-Jozsa, Grover, QFT, Shor educational toy demo, VQE, QAOA) with step-by-step state scrubbing.
 - **Real Simulator Proxies & Analytics (`frontend/src/app/api/*`, `LearningAnalytics.tsx`, `/v1/instructor/analytics`)**: Wired Next.js API routes directly to FastAPI `/v1/simulate/circuit`, `/v1/sandbox/execute`, `/v1/analyze`, and `/v1/convert`, paired with Recharts learner dashboards and role-gated instructor cohort analytics.
@@ -222,6 +224,56 @@ Run Section 11 Experiments from the repository root:
 
 ```shell
 python -m uv run --locked python scripts/evaluate_baseline.py
+```
+
+## Frontend Build & Real Browser E2E Verification
+
+Install frontend dependencies (and Chromium if not already cached locally):
+
+```shell
+npm --prefix frontend install
+npx --prefix frontend playwright install chromium
+```
+
+Run production build, strict TypeScript scopes (`tsconfig.json` and `tsconfig.e2e.json`), and unit tests:
+
+```shell
+npm --prefix frontend run typecheck
+npm --prefix frontend run typecheck:e2e
+npm --prefix frontend run test:unit
+npm --prefix frontend run build
+```
+
+Run real-browser Chromium Playwright tests against live `next start` + FastAPI `uvicorn` (`QORA_STRICT_AUTH=true`, `QORA_ALLOW_DEMO_LEARNER=true`, isolated `QORA_DB_PATH=data/qora_e2e.db` configured in `frontend/playwright.config.ts`):
+
+```shell
+npm --prefix frontend run test:e2e
+```
+
+Covered end-to-end workflows (`frontend/tests/e2e/workspace.spec.ts`, `frontend/tests/e2e/learning-and-auth.spec.ts`):
+- **Development Lab (`/development`)**: task starter loading, Gate Palette & drag-and-drop placement, Undo/Redo & `Ctrl+Z`, Monaco Qiskit editing & sandbox sync, Aer metrics/counts/probabilities/statevector simulation, `Noise: ON (1%)` + Hellinger fidelity, backend comparison (`qbraid_local` + graceful unavailability for `pennylane_default.qubit`), OpenQASM 2.0 download/preview, Saved Workspaces persistence/reload, and `Verify & Repair` (preview, `Reject` preservation, `Apply Verified Repair` + simulation, disabled `Apply` on unverified GHZ starter).
+- **Adaptive Learning & Auth (`/learning`, `/auth/signup`, `/auth/login`)**: `demo-learner` structured lesson quiz completion & reload persistence, unauthorized `instructor` invite rejection (`403`), real signup/sign-out/login (`Authorization` header forwarding through Next.js API proxies), 3-level progressive hints + gated solution reveal, AST `sandbox_violation` (`422`) rejection, passing code submission persistence, and `401`/`403` learner ownership checks with API cleanup.
+
+Optional dependency notes:
+- `eslint` / `.eslintrc` are not installed in `frontend/`, so `npm --prefix frontend run lint` is interactive/unconfigured rather than enforced here (`npm run build` validates strict TypeScript types across all app routes and components).
+- `cirq` and `pennylane` remain optional backend dependencies not bundled in `pyproject.toml`/`uv.lock`; adapter parity is verified with deterministic fake-SDK tests and graceful live unavailability handling (`pennylane_default.qubit` comparison in Playwright).
+
+## Stage 6: Consent Governance, Anonymized Data Pipeline & Experiments 1–4
+
+See [docs/RESEARCH_EVALUATION.md](docs/RESEARCH_EVALUATION.md) for the complete protocol, schema reference (`qora.research.v1`), statistical formulas, and ethics constraints.
+
+- **Consent & Governance (`services/api/adaptive/storage.py` migration `v5_consent_and_research_telemetry`, `router.py`)**: Separates participant identity/PII from research governance (`participant_governance`) and telemetry (`development_ai_events`). Existing and newly registered learners default to `consent_status='not_requested'`, `evaluation_participation=False`, and `cohort_type='developer_test'`. Owner-gated `GET/PUT /v1/learners/{learner_id}/consent` records explicit consent, refusal, or withdrawal (including `purge_telemetry=true` data removal), while staff-gated `POST /v1/research/participants/{learner_id}/cohort` sets cohort provenance (`synthetic | developer_test | pilot | human_participant`) and retention policy (`standard_90d | course_semester_180d`) without altering consent.
+- **Anonymized Export & Validated Import (`services/api/research/pipeline.py`, `scripts/research_data.py`, `/v1/research/datasets/*`)**: Uses salted HMAC-SHA256 pseudonyms (`p_<16 hex>` via `QORA_RESEARCH_SALT`), enforces consent & retention-expiration exclusion (`excluded_expired`) + strict PII/secret rejection (`email`, `username`, `display_name`, `password_hash`, tokens, free-text prompts), checks canonical SHA-256 checksums, detects duplicate/inconsistent records, rejects mixed cohorts unless explicitly audited, and persists imported bundles into separated `imported_*` tables. *(Pseudonymization reduces direct exposure but does not guarantee irreversible anonymization; IRB/ethics approval and participant consent are required before collecting human-subject data.)*
+- **Reproducible Experiments 1–4 (`services/api/research/experiments.py`, `scripts/run_research_experiments.py`, `POST /v1/research/experiments`)**: Evaluates (1) Circuit-Grounded vs. Generic Diagnosis, (2) Execution-Guided vs. One-Shot Repair (separating circuit equivalence from task correctness), (3) Original vs. Standard `transpile(L1)` vs. QORA Execution-Verified Optimization (rejecting behavior-changing rewrites), and (4) Adaptive vs. Static Learning (95% Wilson/Student-$t$ CIs, Welch's $t$, Hedges' $g$, explicit missing-data reporting, and zero causal claims on observational data). Synthetic benchmarks never substitute for missing human-subject logs.
+- **Automated Research Data Retention (`services/api/research/retention.py`, migration `v6_automated_research_retention`, `/v1/research/retention/*`)**: Enforces `standard_90d` (90d UTC) and `course_semester_180d` (180d UTC) expirations over research telemetry (`development_ai_events`, `ai_interactions`) while strictly preserving identity/auth (`users`, `learners`, `learning_sessions`), operational learning progress (`attempt_logs`, `concept_mastery`, `lesson_progress`, `workspaces`), consent/withdrawal history, and unknown/invalid policies without deletion. Expired and withdrawn participants are excluded from future exports, per-participant transactions isolate partial failures for safe retries, and `retention_cleanup_logs` records sanitized pseudonym-only audits for `--dry-run` (default) and explicit `--execute` runs (`python scripts/research_data.py retention --dry-run` / `--execute`).
+
+```shell
+# Export, validate, import, enforce retention & evaluate consented datasets or synthetic benchmarks
+python scripts/research_data.py export --cohort human_participant --output data/export_human.json
+python scripts/research_data.py validate --input data/export_human.json
+python scripts/research_data.py retention --dry-run
+python scripts/research_data.py retention --execute
+python scripts/run_research_experiments.py --source synthetic_benchmark --seed 42
 ```
 
 Implementation references: [AerSimulator documentation](https://qiskit.github.io/qiskit-aer/stubs/qiskit_aer.AerSimulator.html), [FastAPI error handling](https://fastapi.tiangolo.com/tutorial/handling-errors/), and [uv Docker integration](https://docs.astral.sh/uv/guides/integration/docker/).

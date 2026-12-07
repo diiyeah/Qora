@@ -1,21 +1,32 @@
 """SQLite persistence layer with versioned migrations (v1-v3) for QORA Phase 3."""
 
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
+import secrets
 import sqlite3
+import threading
 from typing import Any, Iterator, Literal, cast
 import uuid
 
 from packages.schema.adaptive import (
+    AssessmentPhase,
     AttemptRecord,
     AuthResponse,
     AuthUserInfo,
+    CohortAssignmentRequest,
     CohortConceptStat,
     CohortMisconceptionStat,
+    CohortType,
     ConceptMasteryState,
+    ConsentStatus,
+    ConsentUpdateRequest,
     CreateLearnerRequest,
+    DatasetCohortScope,
     DiagnosisStatus,
     EvaluationFeedback,
     ExperienceLevel,
@@ -30,9 +41,21 @@ from packages.schema.adaptive import (
     MasteryRuleTrace,
     MasteryStatus,
     MisconceptionDiagnosis,
+    ParticipantGovernanceStatus,
     RecommendationItem,
     RecommendationResponse,
     RegisterRequest,
+    ResearchDatasetBundle,
+    ResearchDatasetMetadata,
+    ResearchDatasetSummary,
+    ResearchDevelopmentEvent,
+    ResearchLearningEvent,
+    RetentionCleanupRecord,
+    RetentionParticipantAction,
+    RetentionRunStatus,
+    RoleInviteCreatedResponse,
+    RoleInviteSummary,
+    StudyCondition,
     TaskSpecSummary,
     WorkspaceCreateRequest,
     WorkspaceRecord,
@@ -41,7 +64,10 @@ from packages.schema.models import Circuit, Gate
 from services.api.adaptive.auth import (
     create_access_token,
     decode_access_token,
+    get_demo_learner_id,
+    hash_invite_code,
     hash_password,
+    verify_env_invite_code,
     verify_password,
 )
 from services.api.adaptive.curriculum import (
@@ -53,6 +79,7 @@ from services.api.adaptive.curriculum import (
 )
 from services.api.adaptive.lessons import LESSONS, LESSONS_BY_ID
 from services.api.adaptive.mastery import (
+    parse_iso_timestamp,
     recommend_difficulty_tier,
     status_display_label,
     utc_now_iso,
@@ -60,6 +87,21 @@ from services.api.adaptive.mastery import (
 from services.api.errors import PlatformError
 
 DEFAULT_DB_PATH = Path("data/qora.db")
+
+
+_ETHICS_NOTICE = (
+    "Research participation requires explicit participant consent. Institutional ethics / IRB approval "
+    "must be obtained prior to collecting or analyzing human-subject classroom data. Pseudonymous IDs "
+    "reduce direct exposure but are not equivalent to irreversible anonymization."
+)
+_DEFAULT_RESEARCH_SALT = "qora-dev-research-pseudonym-salt"
+
+
+def compute_pseudonym_id(learner_id: str) -> str:
+    """Compute a stable salted HMAC-SHA256 pseudonymous participant identifier separate from direct PII."""
+    salt = os.environ.get("QORA_RESEARCH_SALT", _DEFAULT_RESEARCH_SALT).encode("utf-8")
+    digest = hmac.new(salt, f"qora-research:{learner_id}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"p_{digest[:16]}"
 
 
 def get_db_path() -> str:
@@ -78,8 +120,11 @@ def _refresh_prerequisites_met(
     return refreshed
 
 
+_MIGRATION_LOCK = threading.Lock()
+
+
 class LearnerStorage:
-    """Persistent SQLite storage with explicit schema migrations (v1-v3)."""
+    """Persistent SQLite storage with explicit schema migrations (v1-v6)."""
 
     def __init__(self, db_path: str | Path | None = None) -> None:
         self.db_path = str(db_path) if db_path is not None else get_db_path()
@@ -113,7 +158,7 @@ class LearnerStorage:
             conn.close()
 
     def _run_migrations(self) -> None:
-        with self._connect() as conn:
+        with _MIGRATION_LOCK, self._connect() as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -344,6 +389,184 @@ class LearnerStorage:
                     ("v3_lessons_hints_hidden_tests", utc_now_iso()),
                 )
 
+            if "v4_role_invites_and_ownership" not in applied:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS role_invites (
+                        invite_id TEXT PRIMARY KEY,
+                        code_hash TEXT NOT NULL UNIQUE,
+                        role TEXT NOT NULL,
+                        created_by TEXT,
+                        max_uses INTEGER NOT NULL DEFAULT 1,
+                        used_count INTEGER NOT NULL DEFAULT 0,
+                        expires_at TEXT NOT NULL,
+                        revoked INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_role_invites_hash
+                        ON role_invites (code_hash);
+                    """
+                )
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    ("v4_role_invites_and_ownership", utc_now_iso()),
+                )
+
+            if "v5_consent_and_research_telemetry" not in applied:
+                att_cols_v5 = {
+                    str(r["name"])
+                    for r in conn.execute("PRAGMA table_info(attempt_logs)").fetchall()
+                }
+                if "assessment_phase" not in att_cols_v5:
+                    conn.execute(
+                        "ALTER TABLE attempt_logs ADD COLUMN assessment_phase TEXT NOT NULL DEFAULT 'practice'"
+                    )
+
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS participant_governance (
+                        learner_id TEXT PRIMARY KEY,
+                        cohort_type TEXT NOT NULL DEFAULT 'developer_test',
+                        study_condition TEXT,
+                        consent_status TEXT NOT NULL DEFAULT 'not_requested',
+                        consent_version TEXT,
+                        consent_timestamp TEXT,
+                        evaluation_participation INTEGER NOT NULL DEFAULT 0,
+                        withdrawn_at TEXT,
+                        retention_policy TEXT NOT NULL DEFAULT 'standard_90d',
+                        pseudonym_id TEXT NOT NULL UNIQUE,
+                        updated_at TEXT NOT NULL,
+                        FOREIGN KEY (learner_id) REFERENCES learners(learner_id) ON DELETE CASCADE
+                    );
+
+                    CREATE TABLE IF NOT EXISTS development_ai_events (
+                        event_id TEXT PRIMARY KEY,
+                        learner_id TEXT,
+                        event_type TEXT NOT NULL,
+                        task_id TEXT,
+                        circuit_id TEXT,
+                        ai_diagnosis_category TEXT,
+                        diagnosis_ground_truth TEXT,
+                        diagnosis_correct INTEGER,
+                        repair_strategy TEXT,
+                        repair_status TEXT,
+                        circuit_equivalent INTEGER,
+                        task_correct INTEGER,
+                        verified INTEGER,
+                        repair_iterations INTEGER,
+                        gate_count_before INTEGER,
+                        gate_count_after INTEGER,
+                        depth_before INTEGER,
+                        depth_after INTEGER,
+                        cnot_count_before INTEGER,
+                        cnot_count_after INTEGER,
+                        state_fidelity REAL,
+                        measurement_tvd REAL,
+                        execution_outcome TEXT NOT NULL DEFAULT 'success',
+                        backend TEXT,
+                        runtime_ms REAL,
+                        provider TEXT,
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY (learner_id) REFERENCES learners(learner_id) ON DELETE CASCADE
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_dev_ai_events_learner_time
+                        ON development_ai_events (learner_id, created_at);
+
+                    CREATE TABLE IF NOT EXISTS imported_research_datasets (
+                        dataset_id TEXT PRIMARY KEY,
+                        dataset_version TEXT NOT NULL,
+                        schema_version TEXT NOT NULL,
+                        cohort_type TEXT NOT NULL,
+                        exported_at TEXT NOT NULL,
+                        imported_at TEXT NOT NULL,
+                        checksum_sha256 TEXT NOT NULL,
+                        learning_event_count INTEGER NOT NULL,
+                        development_event_count INTEGER NOT NULL,
+                        metadata_json TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS imported_learning_events (
+                        dataset_id TEXT NOT NULL,
+                        event_id TEXT NOT NULL,
+                        participant_id TEXT NOT NULL,
+                        cohort_type TEXT NOT NULL,
+                        study_condition TEXT,
+                        event_phase TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        PRIMARY KEY (dataset_id, event_id),
+                        FOREIGN KEY (dataset_id) REFERENCES imported_research_datasets(dataset_id) ON DELETE CASCADE
+                    );
+
+                    CREATE TABLE IF NOT EXISTS imported_development_events (
+                        dataset_id TEXT NOT NULL,
+                        event_id TEXT NOT NULL,
+                        participant_id TEXT,
+                        cohort_type TEXT NOT NULL,
+                        event_type TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        PRIMARY KEY (dataset_id, event_id),
+                        FOREIGN KEY (dataset_id) REFERENCES imported_research_datasets(dataset_id) ON DELETE CASCADE
+                    );
+                    """
+                )
+
+                # Backfill non-enrolled governance defaults for any pre-existing learners (never silently opt in)
+                existing_learners = conn.execute("SELECT learner_id FROM learners").fetchall()
+                backfill_ts = utc_now_iso()
+                for lr in existing_learners:
+                    lid = str(lr["learner_id"])
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO participant_governance (
+                            learner_id, cohort_type, study_condition, consent_status, consent_version,
+                            consent_timestamp, evaluation_participation, withdrawn_at, retention_policy,
+                            pseudonym_id, updated_at
+                        ) VALUES (?, 'developer_test', NULL, 'not_requested', NULL, NULL, 0, NULL, 'standard_90d', ?, ?)
+                        """,
+                        (lid, compute_pseudonym_id(lid), backfill_ts),
+                    )
+
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    ("v5_consent_and_research_telemetry", utc_now_iso()),
+                )
+
+            if "v6_automated_research_retention" not in applied:
+                gov_cols = {
+                    str(r["name"])
+                    for r in conn.execute("PRAGMA table_info(participant_governance)").fetchall()
+                }
+                if "research_expired_at" not in gov_cols:
+                    conn.execute("ALTER TABLE participant_governance ADD COLUMN research_expired_at TEXT")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS retention_cleanup_logs (
+                        cleanup_id TEXT PRIMARY KEY,
+                        executed_at TEXT NOT NULL,
+                        as_of_timestamp TEXT NOT NULL,
+                        policy_applied TEXT NOT NULL,
+                        affected_participants INTEGER NOT NULL DEFAULT 0,
+                        affected_records INTEGER NOT NULL DEFAULT 0,
+                        skipped_unknown_policy INTEGER NOT NULL DEFAULT 0,
+                        dry_run INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        details_json TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_retention_logs_executed_at
+                        ON retention_cleanup_logs (executed_at DESC)
+                    """
+                )
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    ("v6_automated_research_retention", utc_now_iso()),
+                )
+
     def _insert_learner_rows(
         self,
         conn: sqlite3.Connection,
@@ -373,6 +596,16 @@ class LearnerStorage:
                 """,
                 (learner_id, concept.concept_id, now),
             )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO participant_governance (
+                learner_id, cohort_type, study_condition, consent_status, consent_version,
+                consent_timestamp, evaluation_participation, withdrawn_at, retention_policy,
+                pseudonym_id, updated_at
+            ) VALUES (?, 'developer_test', NULL, 'not_requested', NULL, NULL, 0, NULL, 'standard_90d', ?, ?)
+            """,
+            (learner_id, compute_pseudonym_id(learner_id), now),
+        )
 
     def create_learner(self, request: CreateLearnerRequest) -> LearnerProfileResponse:
         now = utc_now_iso()
@@ -398,14 +631,64 @@ class LearnerStorage:
             )
         return self.get_learner_profile(request.learner_id)
 
+    def _consume_invite_if_required(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        role: str,
+        invite_code: str | None,
+    ) -> None:
+        if role == "learner":
+            return
+        code = (invite_code or "").strip()
+        if not code:
+            raise PlatformError(
+                "syntax",
+                f"A valid invite code is required to register with privileged role '{role}'.",
+                status_code=403,
+            )
+        if verify_env_invite_code(code, role):
+            return
+
+        code_digest = hash_invite_code(code)
+        invite_row = conn.execute(
+            "SELECT * FROM role_invites WHERE code_hash = ?",
+            (code_digest,),
+        ).fetchone()
+        if invite_row is None:
+            raise PlatformError("syntax", "Invalid invite code for privileged role registration.", status_code=403)
+        if int(invite_row["revoked"]) != 0 or str(invite_row["role"]) != role:
+            raise PlatformError("syntax", "Invite code is revoked or does not grant the requested role.", status_code=403)
+        if int(invite_row["used_count"]) >= int(invite_row["max_uses"]):
+            raise PlatformError("syntax", "Invite code has reached its maximum number of uses.", status_code=403)
+        expires_dt = parse_iso_timestamp(str(invite_row["expires_at"]))
+        if datetime.now(timezone.utc) > expires_dt:
+            raise PlatformError("syntax", "Invite code has expired.", status_code=403)
+
+        conn.execute(
+            "UPDATE role_invites SET used_count = used_count + 1 WHERE invite_id = ?",
+            (str(invite_row["invite_id"]),),
+        )
+
     def register_user(self, request: RegisterRequest) -> AuthResponse:
         now = utc_now_iso()
         user_id = f"usr_{uuid.uuid4().hex[:12]}"
         session_id = f"ses_{uuid.uuid4().hex[:12]}"
         learner_id = request.username.lower()
+        if learner_id == get_demo_learner_id().lower():
+            raise PlatformError(
+                "conflict",
+                f"Username '{learner_id}' is reserved for demo mode.",
+                status_code=409,
+            )
         pw_hash = hash_password(request.password)
 
         with self._connect() as conn:
+            self._consume_invite_if_required(
+                conn,
+                role=request.role,
+                invite_code=request.invite_code,
+            )
             dup_user = conn.execute(
                 "SELECT user_id FROM users WHERE username = ? OR (email IS NOT NULL AND email = ?)",
                 (request.username, request.email),
@@ -547,6 +830,8 @@ class LearnerStorage:
 
     def delete_learner(self, learner_id: str) -> None:
         with self._connect() as conn:
+            conn.execute("DELETE FROM ai_interactions WHERE learner_id = ?", (learner_id,))
+            conn.execute("DELETE FROM workspaces WHERE learner_id = ?", (learner_id,))
             cursor = conn.execute("DELETE FROM learners WHERE learner_id = ?", (learner_id,))
             if cursor.rowcount == 0:
                 raise PlatformError("not_found", f"Learner '{learner_id}' not found.", status_code=404)
@@ -874,6 +1159,7 @@ class LearnerStorage:
         mastery_traces: list[MasteryRuleTrace],
         diagnosis_status: DiagnosisStatus = "passed",
         misconceptions: list[MisconceptionDiagnosis] | None = None,
+        assessment_phase: AssessmentPhase = "practice",
     ) -> AttemptRecord:
         att_id = attempt_id or f"att_{uuid.uuid4().hex[:12]}"
         circuit_json = circuit.model_dump_json() if circuit is not None else None
@@ -888,8 +1174,8 @@ class LearnerStorage:
                     attempt_id, learner_id, task_id, primary_concept_id, concept_ids_json,
                     submitted_at, passed, score, hints_used, duration_seconds, submission_type,
                     circuit_json, evaluation_json, mastery_before_json, mastery_after_json,
-                    mastery_traces_json, diagnosis_status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    mastery_traces_json, diagnosis_status, assessment_phase
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     att_id,
@@ -909,6 +1195,7 @@ class LearnerStorage:
                     json.dumps(mastery_after),
                     traces_json,
                     diagnosis_status,
+                    assessment_phase,
                 ),
             )
             for state in updated_states:
@@ -1001,6 +1288,7 @@ class LearnerStorage:
             mastery_traces=mastery_traces,
             diagnosis_status=diagnosis_status,
             misconceptions=mis_list,
+            assessment_phase=assessment_phase,
         )
 
     def get_attempts(self, learner_id: str, limit: int = 100) -> list[AttemptRecord]:
@@ -1048,6 +1336,16 @@ class LearnerStorage:
                 if diag_raw == "passed"
                 else ("confirmed_misconception" if diag_raw == "confirmed_misconception" else "insufficient_evidence")
             )
+            phase_raw = str(row["assessment_phase"]) if "assessment_phase" in row.keys() else "practice"
+            att_phase: AssessmentPhase = (
+                "pre_test"
+                if phase_raw == "pre_test"
+                else (
+                    "post_test"
+                    if phase_raw == "post_test"
+                    else ("delayed_retention" if phase_raw == "delayed_retention" else "practice")
+                )
+            )
             records.append(
                 AttemptRecord(
                     attempt_id=aid,
@@ -1067,6 +1365,7 @@ class LearnerStorage:
                     mastery_traces=[MasteryRuleTrace.model_validate(item) for item in traces_raw],
                     diagnosis_status=diag_status,
                     misconceptions=mis_by_attempt.get(aid, []),
+                    assessment_phase=att_phase,
                 )
             )
         return records
@@ -1524,3 +1823,669 @@ class LearnerStorage:
             )
             for row in rows
         ]
+
+    # --- Privileged Role Invites & CLI Bootstrap (Stage 1 Auth Hardening) ---
+
+    def create_role_invite(
+        self,
+        *,
+        role: Literal["instructor", "researcher", "admin"],
+        created_by: str | None = None,
+        max_uses: int = 1,
+        ttl_hours: int = 168,
+    ) -> RoleInviteCreatedResponse:
+        invite_id = f"inv_{uuid.uuid4().hex[:12]}"
+        plaintext_code = f"qora_{role[:4]}_{secrets.token_urlsafe(12)}"
+        code_digest = hash_invite_code(plaintext_code)
+        now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+        created_at = now_dt.isoformat().replace("+00:00", "Z")
+        expires_at = (now_dt + timedelta(hours=ttl_hours)).isoformat().replace("+00:00", "Z")
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO role_invites (
+                    invite_id, code_hash, role, created_by, max_uses, used_count, expires_at, revoked, created_at
+                ) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)
+                """,
+                (invite_id, code_digest, role, created_by, max_uses, expires_at, created_at),
+            )
+        summary = RoleInviteSummary(
+            invite_id=invite_id,
+            role=role,
+            created_by=created_by,
+            max_uses=max_uses,
+            used_count=0,
+            expires_at=expires_at,
+            revoked=False,
+            created_at=created_at,
+        )
+        return RoleInviteCreatedResponse(invite_code=plaintext_code, invite=summary)
+
+    def list_role_invites(self) -> list[RoleInviteSummary]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM role_invites ORDER BY created_at DESC, rowid DESC"
+            ).fetchall()
+        return [
+            RoleInviteSummary(
+                invite_id=str(r["invite_id"]),
+                role=cast(Literal["instructor", "researcher", "admin"], str(r["role"])),
+                created_by=cast(str | None, r["created_by"]),
+                max_uses=int(r["max_uses"]),
+                used_count=int(r["used_count"]),
+                expires_at=str(r["expires_at"]),
+                revoked=bool(int(r["revoked"])),
+                created_at=str(r["created_at"]),
+            )
+            for r in rows
+        ]
+
+    def revoke_role_invite(self, invite_id: str) -> None:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE role_invites SET revoked = 1 WHERE invite_id = ?",
+                (invite_id,),
+            )
+            if cursor.rowcount == 0:
+                raise PlatformError("not_found", f"Invite '{invite_id}' not found.", status_code=404)
+
+    def bootstrap_privileged_user(
+        self,
+        *,
+        username: str,
+        password: str,
+        display_name: str,
+        role: Literal["instructor", "researcher", "admin"] = "admin",
+        email: str | None = None,
+    ) -> AuthUserInfo:
+        """Create a privileged instructor/researcher/admin account directly via CLI bootstrap."""
+        if len(password) < 6:
+            raise PlatformError("syntax", "Password must be at least 6 characters.", status_code=422)
+        now = utc_now_iso()
+        user_id = f"usr_{uuid.uuid4().hex[:12]}"
+        learner_id = username.lower()
+        if learner_id == get_demo_learner_id().lower():
+            raise PlatformError("conflict", f"Username '{learner_id}' is reserved.", status_code=409)
+        pw_hash = hash_password(password)
+
+        with self._connect() as conn:
+            dup = conn.execute(
+                "SELECT user_id FROM users WHERE username = ? OR (email IS NOT NULL AND email = ?)",
+                (username, email),
+            ).fetchone()
+            if dup is not None:
+                raise PlatformError("conflict", "Username or email is already registered.", status_code=409)
+            existing_learner = conn.execute(
+                "SELECT learner_id FROM learners WHERE learner_id = ?",
+                (learner_id,),
+            ).fetchone()
+            if existing_learner is None:
+                self._insert_learner_rows(
+                    conn,
+                    learner_id=learner_id,
+                    display_name=display_name,
+                    email=email,
+                    experience_level="advanced",
+                    learning_goal=f"{role.title()} cohort oversight",
+                    now=now,
+                )
+            conn.execute(
+                """
+                INSERT INTO users (user_id, username, email, password_hash, role, learner_id, created_at, last_login_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+                """,
+                (user_id, username, email, pw_hash, role, learner_id, now),
+            )
+        return AuthUserInfo(
+            user_id=user_id,
+            username=username,
+            email=email,
+            role=role,
+            learner_id=learner_id,
+            created_at=now,
+            last_login_at=None,
+        )
+
+    # --- Stage 6: Consent, Governance, Telemetry & Imported Research Datasets ---
+
+    def _row_to_governance(self, row: sqlite3.Row) -> ParticipantGovernanceStatus:
+        return ParticipantGovernanceStatus(
+            learner_id=str(row["learner_id"]),
+            pseudonym_id=str(row["pseudonym_id"]),
+            cohort_type=cast(CohortType, str(row["cohort_type"])),
+            study_condition=cast(StudyCondition | None, row["study_condition"]),
+            consent_status=cast(ConsentStatus, str(row["consent_status"])),
+            consent_version=cast(str | None, row["consent_version"]),
+            consent_timestamp=cast(str | None, row["consent_timestamp"]),
+            evaluation_participation=bool(int(row["evaluation_participation"])),
+            withdrawn_at=cast(str | None, row["withdrawn_at"]),
+            retention_policy=str(row["retention_policy"]),
+            research_expired_at=(
+                cast(str | None, row["research_expired_at"])
+                if "research_expired_at" in row.keys()
+                else None
+            ),
+            updated_at=str(row["updated_at"]),
+            ethics_notice=_ETHICS_NOTICE,
+        )
+
+    def get_participant_governance(self, learner_id: str) -> ParticipantGovernanceStatus:
+        with self._connect() as conn:
+            learner = conn.execute(
+                "SELECT learner_id FROM learners WHERE learner_id = ?",
+                (learner_id,),
+            ).fetchone()
+            if learner is None:
+                raise PlatformError("not_found", f"Learner '{learner_id}' not found.", status_code=404)
+            row = conn.execute(
+                "SELECT * FROM participant_governance WHERE learner_id = ?",
+                (learner_id,),
+            ).fetchone()
+            if row is None:
+                now = utc_now_iso()
+                conn.execute(
+                    """
+                    INSERT INTO participant_governance (
+                        learner_id, cohort_type, study_condition, consent_status, consent_version,
+                        consent_timestamp, evaluation_participation, withdrawn_at, retention_policy,
+                        pseudonym_id, updated_at
+                    ) VALUES (?, 'developer_test', NULL, 'not_requested', NULL, NULL, 0, NULL, 'standard_90d', ?, ?)
+                    """,
+                    (learner_id, compute_pseudonym_id(learner_id), now),
+                )
+                row = conn.execute(
+                    "SELECT * FROM participant_governance WHERE learner_id = ?",
+                    (learner_id,),
+                ).fetchone()
+        assert row is not None
+        return self._row_to_governance(row)
+
+    def update_participant_consent(
+        self,
+        learner_id: str,
+        request: ConsentUpdateRequest,
+    ) -> ParticipantGovernanceStatus:
+        self.get_participant_governance(learner_id)
+        now = utc_now_iso()
+        eval_part = 1 if request.consent_status == "granted" else 0
+        withdrawn_at = now if request.consent_status == "withdrawn" else None
+        consent_ts = now if request.consent_status in {"granted", "declined"} else None
+        retention = "withdrawn_purge" if request.consent_status == "withdrawn" and request.purge_telemetry else "standard_90d"
+
+        with self._connect() as conn:
+            if request.consent_status == "withdrawn":
+                conn.execute(
+                    """
+                    UPDATE participant_governance
+                    SET consent_status = 'withdrawn',
+                        consent_version = ?,
+                        evaluation_participation = 0,
+                        withdrawn_at = ?,
+                        retention_policy = ?,
+                        updated_at = ?
+                    WHERE learner_id = ?
+                    """,
+                    (request.consent_version, withdrawn_at, retention, now, learner_id),
+                )
+                if request.purge_telemetry:
+                    conn.execute("DELETE FROM development_ai_events WHERE learner_id = ?", (learner_id,))
+                    conn.execute("DELETE FROM ai_interactions WHERE learner_id = ?", (learner_id,))
+                    conn.execute("DELETE FROM recommendation_logs WHERE learner_id = ?", (learner_id,))
+                    conn.execute("DELETE FROM hint_usage_logs WHERE learner_id = ?", (learner_id,))
+                    conn.execute("DELETE FROM misconceptions WHERE learner_id = ?", (learner_id,))
+                    conn.execute("DELETE FROM attempt_logs WHERE learner_id = ?", (learner_id,))
+                    conn.execute("DELETE FROM lesson_progress WHERE learner_id = ?", (learner_id,))
+            else:
+                conn.execute(
+                    """
+                    UPDATE participant_governance
+                    SET consent_status = ?,
+                        consent_version = ?,
+                        consent_timestamp = ?,
+                        evaluation_participation = ?,
+                        withdrawn_at = NULL,
+                        retention_policy = 'standard_90d',
+                        research_expired_at = NULL,
+                        updated_at = ?
+                    WHERE learner_id = ?
+                    """,
+                    (request.consent_status, request.consent_version, consent_ts, eval_part, now, learner_id),
+                )
+            row = conn.execute(
+                "SELECT * FROM participant_governance WHERE learner_id = ?",
+                (learner_id,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_governance(row)
+
+    def assign_participant_cohort(
+        self,
+        learner_id: str,
+        request: CohortAssignmentRequest,
+    ) -> ParticipantGovernanceStatus:
+        """Assign research cohort/condition metadata without altering participant consent_status."""
+        self.get_participant_governance(learner_id)
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE participant_governance
+                SET cohort_type = ?,
+                    study_condition = ?,
+                    retention_policy = ?,
+                    updated_at = ?
+                WHERE learner_id = ?
+                """,
+                (request.cohort_type, request.study_condition, request.retention_policy, now, learner_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM participant_governance WHERE learner_id = ?",
+                (learner_id,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_governance(row)
+
+    def list_participant_governance(self) -> list[ParticipantGovernanceStatus]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM participant_governance ORDER BY updated_at DESC, learner_id ASC"
+            ).fetchall()
+        return [self._row_to_governance(r) for r in rows]
+
+    def log_development_ai_event(
+        self,
+        *,
+        learner_id: str | None,
+        event_type: str,
+        task_id: str | None = None,
+        circuit_id: str | None = None,
+        ai_diagnosis_category: str | None = None,
+        diagnosis_ground_truth: str | None = None,
+        diagnosis_correct: bool | None = None,
+        repair_strategy: str | None = None,
+        repair_status: str | None = None,
+        circuit_equivalent: bool | None = None,
+        task_correct: bool | None = None,
+        verified: bool | None = None,
+        repair_iterations: int | None = None,
+        gate_count_before: int | None = None,
+        gate_count_after: int | None = None,
+        depth_before: int | None = None,
+        depth_after: int | None = None,
+        cnot_count_before: int | None = None,
+        cnot_count_after: int | None = None,
+        state_fidelity: float | None = None,
+        measurement_tvd: float | None = None,
+        execution_outcome: str = "success",
+        backend: str | None = None,
+        runtime_ms: float | None = None,
+        provider: str | None = None,
+        created_at: str | None = None,
+    ) -> str:
+        event_id = f"dev_{uuid.uuid4().hex[:12]}"
+        ts = created_at or utc_now_iso()
+        with self._connect() as conn:
+            effective_lid = learner_id
+            if effective_lid is not None:
+                exists = conn.execute(
+                    "SELECT learner_id FROM learners WHERE learner_id = ?",
+                    (effective_lid,),
+                ).fetchone()
+                if exists is None:
+                    effective_lid = None
+            conn.execute(
+                """
+                INSERT INTO development_ai_events (
+                    event_id, learner_id, event_type, task_id, circuit_id,
+                    ai_diagnosis_category, diagnosis_ground_truth, diagnosis_correct,
+                    repair_strategy, repair_status, circuit_equivalent, task_correct,
+                    verified, repair_iterations, gate_count_before, gate_count_after,
+                    depth_before, depth_after, cnot_count_before, cnot_count_after,
+                    state_fidelity, measurement_tvd, execution_outcome, backend,
+                    runtime_ms, provider, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    effective_lid,
+                    event_type,
+                    task_id,
+                    circuit_id,
+                    ai_diagnosis_category,
+                    diagnosis_ground_truth,
+                    (1 if diagnosis_correct else 0) if diagnosis_correct is not None else None,
+                    repair_strategy,
+                    repair_status,
+                    (1 if circuit_equivalent else 0) if circuit_equivalent is not None else None,
+                    (1 if task_correct else 0) if task_correct is not None else None,
+                    (1 if verified else 0) if verified is not None else None,
+                    repair_iterations,
+                    gate_count_before,
+                    gate_count_after,
+                    depth_before,
+                    depth_after,
+                    cnot_count_before,
+                    cnot_count_after,
+                    state_fidelity,
+                    measurement_tvd,
+                    execution_outcome,
+                    backend,
+                    runtime_ms,
+                    provider,
+                    ts,
+                ),
+            )
+        return event_id
+
+    def list_development_ai_events(self, learner_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if learner_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM development_ai_events WHERE learner_id = ? ORDER BY created_at ASC, rowid ASC",
+                    (learner_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM development_ai_events ORDER BY created_at ASC, rowid ASC"
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def save_imported_research_dataset(self, bundle: ResearchDatasetBundle) -> ResearchDatasetSummary:
+        imported_at = utc_now_iso()
+        meta = bundle.metadata
+        with self._connect() as conn:
+            dup = conn.execute(
+                "SELECT dataset_id FROM imported_research_datasets WHERE dataset_id = ?",
+                (meta.dataset_id,),
+            ).fetchone()
+            if dup is not None:
+                raise PlatformError(
+                    "conflict",
+                    f"Research dataset '{meta.dataset_id}' has already been imported.",
+                    status_code=409,
+                )
+            conn.execute(
+                """
+                INSERT INTO imported_research_datasets (
+                    dataset_id, dataset_version, schema_version, cohort_type, exported_at,
+                    imported_at, checksum_sha256, learning_event_count, development_event_count,
+                    metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    meta.dataset_id,
+                    meta.dataset_version,
+                    meta.schema_version,
+                    meta.cohort_type,
+                    meta.exported_at,
+                    imported_at,
+                    meta.checksum_sha256,
+                    len(bundle.learning_events),
+                    len(bundle.development_events),
+                    meta.model_dump_json(),
+                ),
+            )
+            for le in bundle.learning_events:
+                conn.execute(
+                    """
+                    INSERT INTO imported_learning_events (
+                        dataset_id, event_id, participant_id, cohort_type, study_condition, event_phase, payload_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        meta.dataset_id,
+                        le.event_id,
+                        le.participant_id,
+                        le.cohort_type,
+                        le.study_condition,
+                        le.event_phase,
+                        le.model_dump_json(),
+                    ),
+                )
+            for de in bundle.development_events:
+                conn.execute(
+                    """
+                    INSERT INTO imported_development_events (
+                        dataset_id, event_id, participant_id, cohort_type, event_type, payload_json
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        meta.dataset_id,
+                        de.event_id,
+                        de.participant_id,
+                        de.cohort_type,
+                        de.event_type,
+                        de.model_dump_json(),
+                    ),
+                )
+        return ResearchDatasetSummary(
+            dataset_id=meta.dataset_id,
+            dataset_version=meta.dataset_version,
+            schema_version=meta.schema_version,
+            cohort_type=meta.cohort_type,
+            imported_at=imported_at,
+            exported_at=meta.exported_at,
+            checksum_sha256=meta.checksum_sha256,
+            learning_event_count=len(bundle.learning_events),
+            development_event_count=len(bundle.development_events),
+        )
+
+    def list_imported_research_datasets(self) -> list[ResearchDatasetSummary]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM imported_research_datasets ORDER BY imported_at DESC, dataset_id ASC"
+            ).fetchall()
+        return [
+            ResearchDatasetSummary(
+                dataset_id=str(r["dataset_id"]),
+                dataset_version=str(r["dataset_version"]),
+                schema_version=str(r["schema_version"]),
+                cohort_type=cast(DatasetCohortScope, str(r["cohort_type"])),
+                imported_at=str(r["imported_at"]),
+                exported_at=str(r["exported_at"]),
+                checksum_sha256=str(r["checksum_sha256"]),
+                learning_event_count=int(r["learning_event_count"]),
+                development_event_count=int(r["development_event_count"]),
+            )
+            for r in rows
+        ]
+
+    def get_imported_research_dataset(self, dataset_id: str) -> ResearchDatasetBundle:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT metadata_json FROM imported_research_datasets WHERE dataset_id = ?",
+                (dataset_id,),
+            ).fetchone()
+            if row is None:
+                raise PlatformError("not_found", f"Imported research dataset '{dataset_id}' not found.", status_code=404)
+            le_rows = conn.execute(
+                "SELECT payload_json FROM imported_learning_events WHERE dataset_id = ? ORDER BY rowid ASC",
+                (dataset_id,),
+            ).fetchall()
+            de_rows = conn.execute(
+                "SELECT payload_json FROM imported_development_events WHERE dataset_id = ? ORDER BY rowid ASC",
+                (dataset_id,),
+            ).fetchall()
+        return ResearchDatasetBundle(
+            metadata=ResearchDatasetMetadata.model_validate_json(str(row["metadata_json"])),
+            learning_events=[ResearchLearningEvent.model_validate_json(str(r["payload_json"])) for r in le_rows],
+            development_events=[ResearchDevelopmentEvent.model_validate_json(str(r["payload_json"])) for r in de_rows],
+        )
+
+    @staticmethod
+    def _is_on_or_before_utc(ts_raw: str | None, cutoff_dt: datetime) -> bool:
+        if not ts_raw or not ts_raw.strip():
+            return False
+        try:
+            return parse_iso_timestamp(ts_raw) <= cutoff_dt
+        except ValueError:
+            return False
+
+    def count_expired_participant_research_records(
+        self,
+        learner_id: str,
+        *,
+        as_of_iso: str,
+    ) -> dict[str, int]:
+        """Count research telemetry rows for a participant eligible for expiration cleanup without mutating DB."""
+        as_of_dt = parse_iso_timestamp(as_of_iso)
+        with self._connect() as conn:
+            dev_rows = conn.execute(
+                "SELECT event_id, created_at FROM development_ai_events WHERE learner_id = ?",
+                (learner_id,),
+            ).fetchall()
+            ai_rows = conn.execute(
+                "SELECT interaction_id, created_at FROM ai_interactions WHERE learner_id = ?",
+                (learner_id,),
+            ).fetchall()
+        dev_count = sum(1 for r in dev_rows if self._is_on_or_before_utc(str(r["created_at"]), as_of_dt))
+        ai_count = sum(1 for r in ai_rows if self._is_on_or_before_utc(str(r["created_at"]), as_of_dt))
+        return {
+            "development_ai_events": dev_count,
+            "ai_interactions": ai_count,
+        }
+
+    def purge_expired_participant_research_data(
+        self,
+        learner_id: str,
+        *,
+        as_of_iso: str,
+    ) -> dict[str, int]:
+        """Atomically purge expired research telemetry for one participant while preserving identity, consent history, and operational learning records."""
+        as_of_dt = parse_iso_timestamp(as_of_iso)
+        now = utc_now_iso()
+        with self._connect() as conn:
+            dev_rows = conn.execute(
+                "SELECT event_id, created_at FROM development_ai_events WHERE learner_id = ?",
+                (learner_id,),
+            ).fetchall()
+            ai_rows = conn.execute(
+                "SELECT interaction_id, created_at FROM ai_interactions WHERE learner_id = ?",
+                (learner_id,),
+            ).fetchall()
+            dev_ids = [
+                str(r["event_id"]) for r in dev_rows if self._is_on_or_before_utc(str(r["created_at"]), as_of_dt)
+            ]
+            ai_ids = [
+                str(r["interaction_id"]) for r in ai_rows if self._is_on_or_before_utc(str(r["created_at"]), as_of_dt)
+            ]
+            for eid in dev_ids:
+                conn.execute("DELETE FROM development_ai_events WHERE event_id = ?", (eid,))
+            for iid in ai_ids:
+                conn.execute("DELETE FROM ai_interactions WHERE interaction_id = ?", (iid,))
+            conn.execute(
+                """
+                UPDATE participant_governance
+                SET research_expired_at = COALESCE(research_expired_at, ?),
+                    evaluation_participation = 0,
+                    updated_at = ?
+                WHERE learner_id = ?
+                """,
+                (as_of_iso, now, learner_id),
+            )
+        return {
+            "development_ai_events": len(dev_ids),
+            "ai_interactions": len(ai_ids),
+        }
+
+    def list_expired_imported_datasets(self, *, cutoff_iso: str) -> list[dict[str, Any]]:
+        """List imported research datasets whose imported_at timestamp is on or before cutoff_iso."""
+        cutoff_dt = parse_iso_timestamp(cutoff_iso)
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT dataset_id, learning_event_count, development_event_count, imported_at
+                FROM imported_research_datasets
+                ORDER BY imported_at ASC, dataset_id ASC
+                """,
+            ).fetchall()
+        return [
+            {
+                "dataset_id": str(r["dataset_id"]),
+                "record_count": 1 + int(r["learning_event_count"]) + int(r["development_event_count"]),
+                "imported_at": str(r["imported_at"]),
+            }
+            for r in rows
+            if self._is_on_or_before_utc(str(r["imported_at"]), cutoff_dt)
+        ]
+
+    def purge_imported_research_dataset(self, dataset_id: str) -> int:
+        """Delete one expired imported research dataset bundle and its cascaded imported events."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT learning_event_count, development_event_count FROM imported_research_datasets WHERE dataset_id = ?",
+                (dataset_id,),
+            ).fetchone()
+            if row is None:
+                return 0
+            count = 1 + int(row["learning_event_count"]) + int(row["development_event_count"])
+            conn.execute("DELETE FROM imported_research_datasets WHERE dataset_id = ?", (dataset_id,))
+        return count
+
+    def save_retention_cleanup_log(self, record: RetentionCleanupRecord) -> None:
+        """Persist an auditable retention cleanup run record without sensitive direct identifiers."""
+        details_payload = {
+            "deleted_counts_by_table": record.deleted_counts_by_table,
+            "affected_pseudonyms": record.affected_pseudonyms,
+            "participant_actions": [a.model_dump(mode="json") for a in record.participant_actions],
+            "warnings": record.warnings,
+            "errors": record.errors,
+        }
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO retention_cleanup_logs (
+                    cleanup_id, executed_at, as_of_timestamp, policy_applied,
+                    affected_participants, affected_records, skipped_unknown_policy,
+                    dry_run, status, details_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.cleanup_id,
+                    record.executed_at,
+                    record.as_of_timestamp,
+                    record.policy_applied,
+                    record.affected_participants,
+                    record.affected_records,
+                    record.skipped_unknown_policy,
+                    1 if record.dry_run else 0,
+                    record.status,
+                    json.dumps(details_payload, sort_keys=True),
+                ),
+            )
+
+    def list_retention_cleanup_logs(self, *, limit: int = 50) -> list[RetentionCleanupRecord]:
+        """Return recent auditable retention cleanup records ordered most-recent first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM retention_cleanup_logs ORDER BY executed_at DESC, rowid DESC LIMIT ?",
+                (max(1, min(limit, 500)),),
+            ).fetchall()
+        out: list[RetentionCleanupRecord] = []
+        for r in rows:
+            details = json.loads(str(r["details_json"]))
+            actions = [
+                RetentionParticipantAction.model_validate(a)
+                for a in details.get("participant_actions", [])
+            ]
+            out.append(
+                RetentionCleanupRecord(
+                    cleanup_id=str(r["cleanup_id"]),
+                    executed_at=str(r["executed_at"]),
+                    as_of_timestamp=str(r["as_of_timestamp"]),
+                    policy_applied=str(r["policy_applied"]),
+                    dry_run=bool(int(r["dry_run"])),
+                    status=cast(RetentionRunStatus, str(r["status"])),
+                    affected_participants=int(r["affected_participants"]),
+                    affected_records=int(r["affected_records"]),
+                    skipped_unknown_policy=int(r["skipped_unknown_policy"]),
+                    deleted_counts_by_table={
+                        str(k): int(v) for k, v in details.get("deleted_counts_by_table", {}).items()
+                    },
+                    affected_pseudonyms=[str(p) for p in details.get("affected_pseudonyms", [])],
+                    participant_actions=actions,
+                    warnings=[str(w) for w in details.get("warnings", [])],
+                    errors=[str(e) for e in details.get("errors", [])],
+                )
+            )
+        return out

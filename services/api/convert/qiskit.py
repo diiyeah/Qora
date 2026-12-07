@@ -86,5 +86,5 @@ def qasm_to_schema(qasm_source: str) -> Circuit:
     """Parse an OpenQASM 2.0 string into a validated Circuit contract."""
     from qiskit import qasm2
 
-    qc = qasm2.loads(qasm_source)
+    qc = qasm2.loads(qasm_source, custom_instructions=qasm2.LEGACY_CUSTOM_INSTRUCTIONS)
     return qiskit_to_schema(qc)

@@ -4,9 +4,12 @@ import React, { useState } from 'react';
 import {
   AdaptiveAPI,
   ExplainCircuitResponse,
+  RepairCircuitResponse,
   TutorAskResponse,
 } from '@/lib/adaptiveClient';
 import type { CircuitSchema } from '@/lib/apiClient';
+import { canApplyVerifiedRepair } from '@/lib/devLabHelpers';
+import { normalizeCircuitForBackend } from '@/lib/circuitNormalize';
 
 interface QuantumTutorPanelProps {
   learnerId?: string;
@@ -15,6 +18,7 @@ interface QuantumTutorPanelProps {
   taskId?: string | null;
   lessonId?: string | null;
   compact?: boolean;
+  onApplyVerifiedRepair?: (repairedCircuit: CircuitSchema, repairedCode?: string | null) => void;
 }
 
 const QUICK_PROMPTS = [
@@ -31,12 +35,15 @@ export function QuantumTutorPanel({
   taskId,
   lessonId,
   compact = false,
+  onApplyVerifiedRepair,
 }: QuantumTutorPanelProps) {
   const [question, setQuestion] = useState('');
   const [useLlm, setUseLlm] = useState(false);
   const [askResult, setAskResult] = useState<TutorAskResponse | null>(null);
   const [explainResult, setExplainResult] = useState<ExplainCircuitResponse | null>(null);
+  const [repairResult, setRepairResult] = useState<RepairCircuitResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [repairLoading, setRepairLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleAsk = async (promptText?: string) => {
@@ -88,6 +95,31 @@ export function QuantumTutorPanel({
     }
   };
 
+  const handleRunRepair = async (mode: 'repair' | 'optimize') => {
+    const normalized = circuit ? normalizeCircuitForBackend(circuit) : null;
+    if (!normalized && !code) {
+      setError('Provide a circuit or Qiskit code to verify and repair.');
+      return;
+    }
+    setRepairLoading(true);
+    setError(null);
+    try {
+      const res = await AdaptiveAPI.repairCircuit({
+        learner_id: learnerId || undefined,
+        circuit: (normalized as CircuitSchema | null) || undefined,
+        code: !normalized ? code : undefined,
+        task_id: taskId || undefined,
+        mode,
+        use_llm: useLlm,
+      });
+      setRepairResult(res);
+    } catch (err: any) {
+      setError(err?.message || 'Circuit verification / repair failed.');
+    } finally {
+      setRepairLoading(false);
+    }
+  };
+
   return (
     <div className="bg-panels border border-borders rounded-lg p-4 flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -117,6 +149,26 @@ export function QuantumTutorPanel({
         >
           {loading ? 'Analyzing...' : 'Explain Current Circuit'}
         </button>
+        {onApplyVerifiedRepair && (
+          <>
+            <button
+              type="button"
+              onClick={() => handleRunRepair('repair')}
+              disabled={repairLoading}
+              className="px-2.5 py-1.5 rounded bg-success/15 border border-success/40 text-success text-xs font-medium hover:bg-success/25 disabled:opacity-50"
+            >
+              {repairLoading ? 'Verifying...' : 'Verify & Repair'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleRunRepair('optimize')}
+              disabled={repairLoading}
+              className="px-2.5 py-1.5 rounded bg-background border border-borders text-textMain text-xs font-medium hover:border-primary disabled:opacity-50"
+            >
+              Optimize Circuit
+            </button>
+          </>
+        )}
         {!compact &&
           QUICK_PROMPTS.map((q) => (
             <button
@@ -155,6 +207,102 @@ export function QuantumTutorPanel({
       {error && (
         <div className="p-2.5 rounded bg-error/10 border border-error/40 text-error text-xs">
           {error}
+        </div>
+      )}
+
+      {repairResult && (
+        <div
+          className={`bg-background border rounded p-3 space-y-2 text-xs ${
+            repairResult.verified ? 'border-success/50' : 'border-error/50'
+          }`}
+          data-testid="verified-repair-preview"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className={`font-semibold uppercase tracking-wider text-[11px] ${
+                repairResult.verified ? 'text-success' : 'text-error'
+              }`}
+            >
+              {repairResult.verified
+                ? `Verified Proposal (${repairResult.mode_used})`
+                : 'Unverified — Cannot Apply'}
+            </span>
+            <span className="px-2 py-0.5 rounded bg-panels border border-borders text-[10px] text-muted font-mono">
+              {repairResult.status}
+            </span>
+          </div>
+
+          <p className="text-textMain leading-relaxed">{repairResult.explanation}</p>
+
+          <div className="grid grid-cols-2 gap-2 text-[11px] font-mono bg-panels/60 p-2 rounded border border-borders/70">
+            <div>
+              <div className="text-muted">Original</div>
+              <div>
+                gates: {repairResult.metrics_before?.total_gates ?? '-'} · depth:{' '}
+                {repairResult.metrics_before?.qiskit_depth ?? repairResult.metrics_before?.depth ?? '-'}
+              </div>
+            </div>
+            <div>
+              <div className="text-muted">Proposed</div>
+              <div>
+                gates: {repairResult.metrics_after?.total_gates ?? 'N/A'} · depth:{' '}
+                {repairResult.metrics_after?.qiskit_depth ?? repairResult.metrics_after?.depth ?? 'N/A'}
+              </div>
+            </div>
+          </div>
+
+          {typeof repairResult.state_fidelity === 'number' && (
+            <div className="flex flex-wrap gap-2 text-[11px] font-mono text-muted">
+              <span>Fidelity: {repairResult.state_fidelity.toFixed(4)}</span>
+              {typeof repairResult.measurement_tvd === 'number' && (
+                <span>TVD: {repairResult.measurement_tvd.toFixed(4)}</span>
+              )}
+            </div>
+          )}
+
+          {repairResult.verification_checks.length > 0 && (
+            <div className="space-y-1">
+              {repairResult.verification_checks.map((chk) => (
+                <div key={chk.check_name} className="text-[11px] font-mono flex gap-1.5">
+                  <span className={chk.passed ? 'text-success' : 'text-error'}>
+                    {chk.passed ? '[PASS]' : '[FAIL]'}
+                  </span>
+                  <span className="text-muted">{chk.detail}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {repairResult.code_diff && (
+            <pre className="p-2 rounded bg-panels border border-borders text-[10px] font-mono text-textMain overflow-x-auto max-h-36">
+              {repairResult.code_diff}
+            </pre>
+          )}
+
+          <div className="flex items-center gap-2 pt-1">
+            {onApplyVerifiedRepair && (
+              <button
+                type="button"
+                disabled={!canApplyVerifiedRepair(repairResult)}
+                onClick={() => {
+                  if (canApplyVerifiedRepair(repairResult) && repairResult.repaired_circuit) {
+                    onApplyVerifiedRepair(repairResult.repaired_circuit, repairResult.repaired_code);
+                    setRepairResult(null);
+                  }
+                }}
+                className="flex-1 py-1.5 px-2.5 rounded btn-primary text-xs font-semibold disabled:opacity-40"
+              >
+                Apply Verified Repair
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setRepairResult(null)}
+              className="py-1.5 px-3 rounded bg-panels border border-borders text-xs text-muted hover:text-textMain"
+            >
+              Reject
+            </button>
+          </div>
         </div>
       )}
 

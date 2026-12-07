@@ -171,13 +171,15 @@ def compute_per_gate_evolution(circuit: Circuit) -> tuple[list[list[dict[str, fl
 
 
 def _build_noise_model(noise: dict[str, Any]) -> NoiseModel:
-    rate = float(noise.get("rate", 0.01))
+    rate = float(noise.get("rate", noise.get("depolarizing_1q", 0.01)))
     rate = min(0.5, max(0.0, rate))
     noise_model = NoiseModel()
     err_1q = depolarizing_error(rate, 1)
     err_2q = depolarizing_error(min(0.75, rate * 2.0), 2)
+    err_3q = depolarizing_error(min(0.75, rate * 3.0), 3)
     noise_model.add_all_qubit_quantum_error(err_1q, ["h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "p"])
     noise_model.add_all_qubit_quantum_error(err_2q, ["cx", "cz", "swap"])
+    noise_model.add_all_qubit_quantum_error(err_3q, ["ccx"])
     return noise_model
 
 

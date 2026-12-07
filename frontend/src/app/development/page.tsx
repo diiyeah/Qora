@@ -6,14 +6,35 @@ import { CodeEditor } from '@/components/CodeEditor';
 import { ResultsPanel } from '@/components/ResultsPanel';
 import { CircuitBuilder } from '@/components/circuit/CircuitBuilder';
 import { QuantumTutorPanel } from '@/components/QuantumTutorPanel';
+import { Histogram } from '@/components/Charts';
 import { QuantumAPI, SimulateResponse, CircuitSchema } from '@/lib/apiClient';
 import {
   AdaptiveAPI,
   AttemptSubmissionResponse,
+  getStoredToken,
   normalizeCircuitForBackend,
   SESSION_STORAGE_KEYS,
   TaskSpecSummary,
 } from '@/lib/adaptiveClient';
+import {
+  CircuitHistoryState,
+  computeDistributionTvd,
+  pushCircuitHistory,
+  redoCircuitHistory,
+  undoCircuitHistory,
+} from '@/lib/devLabHelpers';
+
+interface SavedWorkspaceItem {
+  id: string;
+  name: string;
+  learner_id?: string | null;
+  circuit_schema?: CircuitSchema;
+  schema?: CircuitSchema;
+  code: string;
+  selected_backend?: string;
+  selectedBackend?: string;
+  created_at?: string;
+}
 
 export default function DevelopmentMode() {
   const [activeTab, setActiveTab] = useState<'builder' | 'code'>('builder');
@@ -25,37 +46,43 @@ export default function DevelopmentMode() {
     measurements: []
   });
   
-  // Undo/Redo state
-  const [history, setHistory] = useState<CircuitSchema[]>([schema]);
-  const [historyIndex, setHistoryIndex] = useState(0);
+  // Undo/Redo state (atomic history array + index)
+  const [historyState, setHistoryState] = useState<CircuitHistoryState>({
+    history: [schema],
+    index: 0,
+  });
 
-  const updateSchemaWithHistory = (newSchema: CircuitSchema) => {
-    const newHistory = history.slice(0, historyIndex + 1);
-    newHistory.push(newSchema);
-    setHistory(newHistory);
-    setHistoryIndex(newHistory.length - 1);
-    setSchema(newSchema);
-  };
+  const updateSchemaWithHistory = React.useCallback((newSchema: CircuitSchema) => {
+    setHistoryState((prev) => {
+      const next = pushCircuitHistory(prev, newSchema);
+      setSchema(next.history[next.index]);
+      return next;
+    });
+  }, []);
 
-  const handleUndo = () => {
-    if (historyIndex > 0) {
-      setHistoryIndex(historyIndex - 1);
-      setSchema(history[historyIndex - 1]);
-    }
-  };
+  const handleUndo = React.useCallback(() => {
+    setHistoryState((prev) => {
+      const next = undoCircuitHistory(prev);
+      setSchema(next.history[next.index]);
+      return next;
+    });
+  }, []);
 
-  const handleRedo = () => {
-    if (historyIndex < history.length - 1) {
-      setHistoryIndex(historyIndex + 1);
-      setSchema(history[historyIndex + 1]);
-    }
-  };
+  const handleRedo = React.useCallback(() => {
+    setHistoryState((prev) => {
+      const next = redoCircuitHistory(prev);
+      setSchema(next.history[next.index]);
+      return next;
+    });
+  }, []);
   
   const [code, setCode] = useState<string | undefined>("# Welcome to Quantum Lab\n# Write your circuit code here\n\ncircuit = QuantumCircuit(2, 2)");
   
   const [results, setResults] = useState<SimulateResponse | null>(null);
   const [compareResults, setCompareResults] = useState<SimulateResponse | null>(null);
-  
+  const [compareError, setCompareError] = useState<string | null>(null);
+  const [exportedQasm, setExportedQasm] = useState<string | null>(null);
+
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   
@@ -68,21 +95,52 @@ export default function DevelopmentMode() {
   const [compareBackend, setCompareBackend] = useState('');
   const [useNoise, setUseNoise] = useState(false);
   const [workspaceName, setWorkspaceName] = useState('My Workspace');
+  const [workspaces, setWorkspaces] = useState<SavedWorkspaceItem[]>([]);
+  const [workspacesLoading, setWorkspacesLoading] = useState(false);
+  const [workspacesError, setWorkspacesError] = useState<string | null>(null);
+  const [workspaceStatus, setWorkspaceStatus] = useState<string | null>(null);
 
   // Phase 3 Unified Learning Context
   const [activeTask, setActiveTask] = useState<TaskSpecSummary | null>(null);
   const [activeLearnerId, setActiveLearnerId] = useState<string>('');
   const [learningEval, setLearningEval] = useState<AttemptSubmissionResponse | null>(null);
 
+  const fetchWorkspaces = React.useCallback(async (learnerOverride?: string) => {
+    setWorkspacesLoading(true);
+    setWorkspacesError(null);
+    try {
+      const token = getStoredToken();
+      const targetLearner = learnerOverride ?? activeLearnerId;
+      const qs = targetLearner ? `?learner_id=${encodeURIComponent(targetLearner)}` : '';
+      const res = await fetch(`/api/workspaces${qs}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        cache: 'no-store',
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setWorkspacesError(data?.error?.message || `Unable to load workspaces (${res.status}).`);
+        setWorkspaces([]);
+      } else {
+        setWorkspaces(Array.isArray(data.workspaces) ? data.workspaces : []);
+      }
+    } catch (err: any) {
+      setWorkspacesError(err?.message || 'Failed to load workspaces.');
+    } finally {
+      setWorkspacesLoading(false);
+    }
+  }, [activeLearnerId]);
+
   useEffect(() => {
     fetch('/api/backends')
       .then(res => res.json())
-      .then(data => setBackends(data.backends))
+      .then(data => setBackends(data.backends || []))
       .catch(console.error);
 
+    let initialLearner = '';
     if (typeof window !== 'undefined') {
       const storedLearner = localStorage.getItem(SESSION_STORAGE_KEYS.learnerId);
       if (storedLearner) {
+        initialLearner = storedLearner;
         setActiveLearnerId(storedLearner);
       }
       const params = new URLSearchParams(window.location.search);
@@ -93,8 +151,7 @@ export default function DevelopmentMode() {
             setActiveTask(task);
             if (task.starter_circuit) {
               setSchema(task.starter_circuit);
-              setHistory([task.starter_circuit]);
-              setHistoryIndex(0);
+              setHistoryState({ history: [task.starter_circuit], index: 0 });
             }
             if (task.starter_code) {
               setCode(task.starter_code);
@@ -105,7 +162,30 @@ export default function DevelopmentMode() {
           });
       }
     }
+    fetchWorkspaces(initialLearner);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Keyboard shortcuts for Undo (Ctrl+Z) and Redo (Ctrl+Y / Ctrl+Shift+Z) in Builder mode
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (activeTab !== 'builder') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))
+      ) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, handleUndo, handleRedo]);
 
   const handleTabChange = async (newTab: 'builder' | 'code') => {
     if (newTab === activeTab) return;
@@ -141,8 +221,11 @@ export default function DevelopmentMode() {
 
   const handleExportQASM = async () => {
     setIsLoading(true);
+    setError(null);
     try {
-      const res = await QuantumAPI.convert(activeTab === 'builder' ? schema : code, 'qasm');
+      const source = activeTab === 'builder' ? normalizeCircuitForBackend(schema) : code;
+      const res = await QuantumAPI.convert(source, 'qasm');
+      setExportedQasm(res.converted);
       const blob = new Blob([res.converted], { type: 'text/plain' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -159,24 +242,64 @@ export default function DevelopmentMode() {
 
   const handleSaveWorkspace = async () => {
     setIsLoading(true);
+    setWorkspaceStatus(null);
+    setWorkspacesError(null);
     try {
-      await fetch('/api/workspaces', {
+      const token = getStoredToken();
+      const res = await fetch('/api/workspaces', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
-          name: workspaceName,
+          name: workspaceName.trim() || 'Untitled Workspace',
           learner_id: activeLearnerId || null,
-          schema,
-          code,
-          selectedBackend,
-        })
+          circuit_schema: normalizeCircuitForBackend(schema),
+          code: code || '',
+          selected_backend: selectedBackend,
+        }),
       });
-      alert('Workspace saved successfully!');
+      const body = await res.json();
+      if (!res.ok) {
+        setWorkspacesError(body?.error?.message || `Failed to save workspace (${res.status}).`);
+      } else {
+        setWorkspaceStatus(`Saved "${workspaceName.trim() || 'Untitled Workspace'}"`);
+        await fetchWorkspaces(activeLearnerId || undefined);
+      }
     } catch (err: any) {
-      setError('Failed to save workspace');
+      setWorkspacesError(err?.message || 'Failed to save workspace');
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleLoadWorkspace = (ws: SavedWorkspaceItem) => {
+    const loadedSchema = ws.circuit_schema || ws.schema;
+    if (loadedSchema && typeof loadedSchema.num_qubits === 'number') {
+      updateSchemaWithHistory(loadedSchema);
+    }
+    if (typeof ws.code === 'string') {
+      setCode(ws.code);
+    }
+    const backendId = ws.selected_backend || ws.selectedBackend;
+    if (backendId) {
+      setSelectedBackend(backendId);
+    }
+    setWorkspaceName(ws.name || 'Loaded Workspace');
+    setWorkspaceStatus(`Loaded "${ws.name}"`);
+    setError(null);
+  };
+
+  const handleApplyVerifiedRepair = (
+    repairedCircuit: CircuitSchema,
+    repairedCode?: string | null
+  ) => {
+    updateSchemaWithHistory(repairedCircuit);
+    if (typeof repairedCode === 'string') {
+      setCode(repairedCode);
+    }
+    setWorkspaceStatus('Applied verified circuit repair.');
   };
 
   const handleSubmitLearningChallenge = async () => {
@@ -203,28 +326,39 @@ export default function DevelopmentMode() {
   const handleRun = async () => {
     setIsLoading(true);
     setError(null);
+    setCompareError(null);
     try {
-      const res1 = await QuantumAPI.simulate({
-        circuit: schema,
+      const simPayload = {
+        circuit: normalizeCircuitForBackend(schema) as CircuitSchema,
         backend: selectedBackend,
         shots: 1024,
-        noise: useNoise ? { type: 'depolarizing', rate: 0.01 } : undefined
-      });
+        noise: useNoise ? { type: 'depolarizing', rate: 0.01 } : undefined,
+      };
+      const res1 = await QuantumAPI.simulate(simPayload);
       setResults(res1);
 
       if (compareBackend) {
-        const res2 = await QuantumAPI.simulate({
-          circuit: schema,
-          backend: compareBackend,
-          shots: 1024,
-          noise: useNoise ? { type: 'depolarizing', rate: 0.01 } : undefined
-        });
-        setCompareResults(res2);
+        try {
+          const res2 = await QuantumAPI.simulate({
+            ...simPayload,
+            backend: compareBackend,
+          });
+          setCompareResults(res2);
+        } catch (cmpErr: any) {
+          setCompareResults(null);
+          const msg =
+            cmpErr?.response?.data?.error?.message ||
+            cmpErr?.message ||
+            `Backend '${compareBackend}' is unavailable for comparison.`;
+          setCompareError(msg);
+        }
       } else {
         setCompareResults(null);
       }
     } catch (err: any) {
-      setError(err.message || "Failed to run simulation");
+      setError(
+        err?.response?.data?.error?.message || err?.message || 'Failed to run simulation'
+      );
     } finally {
       setIsLoading(false);
     }
@@ -242,27 +376,84 @@ export default function DevelopmentMode() {
           </div>
         </div>
         
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-2.5">
           {/* Status System */}
-          <div className="flex items-center gap-2 text-sm">
+          <div className="flex items-center gap-1.5 text-xs">
             <span className={`w-2 h-2 rounded-full ${isLoading ? 'bg-warning animate-pulse' : 'bg-success'}`}></span>
             <span className={isLoading ? 'text-warning' : 'text-success'}>{isLoading ? 'Running...' : 'Ready'}</span>
           </div>
-          
-          <button onClick={handleRun} disabled={isLoading} className="btn-primary flex items-center gap-2 text-sm py-1.5">
+
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={historyState.index <= 0}
+            title="Undo (Ctrl+Z)"
+            className="btn-secondary text-xs py-1 px-2.5 disabled:opacity-40"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={historyState.index >= historyState.history.length - 1}
+            title="Redo (Ctrl+Y)"
+            className="btn-secondary text-xs py-1 px-2.5 disabled:opacity-40"
+          >
+            Redo
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setUseNoise((n) => !n)}
+            aria-pressed={useNoise}
+            className={`text-xs px-2.5 py-1 rounded border transition-colors ${
+              useNoise
+                ? 'bg-warning/20 text-warning border-warning/50'
+                : 'bg-background text-muted border-borders hover:text-textMain'
+            }`}
+          >
+            {useNoise ? 'Noise: ON (1%)' : 'Noise: OFF'}
+          </button>
+
+          <button onClick={handleExportQASM} disabled={isLoading} className="btn-secondary text-xs py-1 px-2.5">
+            Export QASM
+          </button>
+
+          <button onClick={handleRun} disabled={isLoading} className="btn-primary flex items-center gap-1.5 text-xs py-1.5 px-3">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
             Run
           </button>
-          <button onClick={handleSaveWorkspace} className="btn-secondary text-sm py-1.5">Save</button>
+          <button onClick={handleSaveWorkspace} className="btn-secondary text-xs py-1 px-2.5">Save</button>
           
-          <div className="h-6 w-px bg-borders mx-2"></div>
+          <div className="h-5 w-px bg-borders mx-1"></div>
           
           <select 
+            aria-label="Primary Backend"
             value={selectedBackend} 
             onChange={e => setSelectedBackend(e.target.value)}
-            className="bg-background text-sm border border-borders rounded px-2 py-1 outline-none focus:border-primary"
+            className="bg-background text-xs border border-borders rounded px-2 py-1 outline-none focus:border-primary"
           >
             {backends.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+          </select>
+
+          <select
+            aria-label="Compare Backend"
+            value={compareBackend}
+            onChange={(e) => {
+              setCompareBackend(e.target.value);
+              setCompareResults(null);
+              setCompareError(null);
+            }}
+            className="bg-background text-xs border border-borders rounded px-2 py-1 outline-none focus:border-primary text-muted"
+          >
+            <option value="">Compare: None</option>
+            {backends
+              .filter((b) => b.id !== selectedBackend)
+              .map((b) => (
+                <option key={b.id} value={b.id}>
+                  vs {b.name}
+                </option>
+              ))}
           </select>
         </div>
       </header>
@@ -270,16 +461,60 @@ export default function DevelopmentMode() {
       {/* 3-Pane Main Content */}
       <div className="flex-1 flex overflow-hidden">
         
-        {/* Left Pane: Project / Files (Placeholder) */}
+        {/* Left Pane: Saved Workspaces Drawer */}
         <div className="w-64 border-r border-borders bg-panels flex flex-col shrink-0">
-          <div className="p-3 text-xs font-semibold text-muted uppercase tracking-wider border-b border-borders">
-            Workspace
+          <div className="p-3 flex items-center justify-between border-b border-borders">
+            <span className="text-xs font-semibold text-muted uppercase tracking-wider">Workspaces</span>
+            <button
+              type="button"
+              onClick={() => fetchWorkspaces()}
+              disabled={workspacesLoading}
+              className="text-[11px] text-primary hover:underline disabled:opacity-50"
+            >
+              {workspacesLoading ? 'Loading...' : 'Refresh'}
+            </button>
           </div>
-          <div className="p-2 space-y-1">
-            <div className="px-3 py-1.5 text-sm bg-borders text-textMain rounded cursor-pointer flex items-center gap-2">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline></svg>
-              main_circuit.py
-            </div>
+          <div className="p-2.5 border-b border-borders space-y-2">
+            <input
+              type="text"
+              aria-label="Workspace Name"
+              value={workspaceName}
+              onChange={(e) => setWorkspaceName(e.target.value)}
+              placeholder="Workspace name"
+              className="w-full bg-background border border-borders rounded px-2 py-1 text-xs text-textMain focus:outline-none focus:border-primary"
+            />
+            {workspaceStatus && (
+              <div className="text-[11px] text-success">{workspaceStatus}</div>
+            )}
+            {workspacesError && (
+              <div className="text-[11px] text-error">{workspacesError}</div>
+            )}
+          </div>
+          <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+            {workspacesLoading && workspaces.length === 0 ? (
+              <div className="text-xs text-muted p-2">Loading saved workspaces...</div>
+            ) : workspaces.length === 0 ? (
+              <div className="text-xs text-muted p-2">
+                No saved workspaces yet. Click Save to persist the active circuit.
+              </div>
+            ) : (
+              workspaces.map((ws) => (
+                <button
+                  key={ws.id}
+                  type="button"
+                  onClick={() => handleLoadWorkspace(ws)}
+                  className="w-full text-left px-2.5 py-2 text-xs bg-background hover:border-primary/50 border border-borders rounded transition-colors"
+                >
+                  <div className="font-medium text-textMain truncate">{ws.name}</div>
+                  <div className="text-[10px] text-muted font-mono flex justify-between mt-0.5">
+                    <span>{ws.selected_backend || ws.selectedBackend || 'aer'}</span>
+                    <span>
+                      {(ws.circuit_schema || ws.schema)?.gates?.length ?? 0} gates
+                    </span>
+                  </div>
+                </button>
+              ))
+            )}
           </div>
         </div>
         
@@ -324,18 +559,70 @@ export default function DevelopmentMode() {
           </div>
           
           {/* Results Area (Bottom Split) */}
-          <div className="h-1/3 border-t border-borders bg-panels flex flex-col shrink-0 min-h-[300px]">
-            <div className="h-10 border-b border-borders flex items-center px-4 shrink-0 bg-background/50">
-               <span className="text-sm font-medium text-muted uppercase tracking-wider">Results</span>
-               {useNoise && <span className="ml-4 text-xs font-normal bg-warning/20 text-warning px-2 py-0.5 rounded">Noise Active</span>}
+          {exportedQasm && (
+            <div className="border-t border-borders bg-panels p-3 space-y-1.5 shrink-0">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-primary">Exported OpenQASM 2.0</span>
+                <button
+                  type="button"
+                  onClick={() => setExportedQasm(null)}
+                  className="text-muted hover:text-textMain underline"
+                >
+                  Close
+                </button>
+              </div>
+              <pre className="p-2 rounded bg-background border border-borders text-[11px] font-mono text-textMain max-h-32 overflow-y-auto">
+                {exportedQasm}
+              </pre>
             </div>
-            <div className="flex-1 overflow-y-auto p-4">
+          )}
+
+          <div className="h-1/3 border-t border-borders bg-panels flex flex-col shrink-0 min-h-[300px]">
+            <div className="h-10 border-b border-borders flex items-center px-4 shrink-0 bg-background/50 gap-3">
+               <span className="text-sm font-medium text-muted uppercase tracking-wider">Results</span>
+               {useNoise ? (
+                 <span className="text-xs font-normal bg-warning/20 text-warning px-2 py-0.5 rounded">Noise Active (1%)</span>
+               ) : (
+                 <span className="text-xs font-normal bg-success/15 text-success px-2 py-0.5 rounded">Ideal Simulation</span>
+               )}
+               {results?.noise_analysis?.hellinger_fidelity !== undefined && (
+                 <span className="text-xs font-mono text-muted">
+                   Hellinger Fidelity: {results.noise_analysis.hellinger_fidelity.toFixed(4)}
+                 </span>
+               )}
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
               <ResultsPanel 
                   circuitSchema={schema}
                   results={results} 
                   isLoading={isLoading} 
                   error={error} 
                 />
+              {compareBackend && (compareResults || compareError) && (
+                <div className="border-t border-borders pt-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold uppercase tracking-wider text-primary">
+                      Backend Comparison ({selectedBackend} vs {compareBackend})
+                    </span>
+                    {compareResults && results && (
+                      <span className="font-mono text-muted">
+                        TVD: {computeDistributionTvd(results.probabilities, compareResults.probabilities) ?? 'N/A'}
+                      </span>
+                    )}
+                  </div>
+                  {compareError ? (
+                    <div className="p-3 rounded bg-warning/10 border border-warning/40 text-warning text-xs">
+                      {compareBackend}: {compareError}
+                    </div>
+                  ) : compareResults ? (
+                    <Histogram
+                      data={compareResults.counts}
+                      title={`${compareBackend} Counts (Shots: ${compareResults.backend_info?.shots ?? 1024})`}
+                      fillColor="#10B981"
+                    />
+                  ) : null}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -404,6 +691,7 @@ export default function DevelopmentMode() {
                code={code}
                taskId={activeTask?.task_id}
                compact
+               onApplyVerifiedRepair={handleApplyVerifiedRepair}
              />
           </div>
         </div>

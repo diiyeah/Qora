@@ -433,6 +433,31 @@ export interface InstructorAnalyticsResponse {
   }>;
 }
 
+export interface RepairVerificationCheck {
+  check_name: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface RepairCircuitResponse {
+  verified: boolean;
+  status: 'repaired_and_verified' | 'already_valid' | 'no_verified_repair_found';
+  mode_used: 'repair' | 'optimize';
+  original_circuit: CircuitSchema;
+  repaired_circuit?: CircuitSchema | null;
+  original_code: string;
+  repaired_code?: string | null;
+  code_diff: string;
+  rules_applied: string[];
+  metrics_before: Record<string, any>;
+  metrics_after?: Record<string, any> | null;
+  state_fidelity?: number | null;
+  measurement_tvd?: number | null;
+  explanation: string;
+  verification_checks: RepairVerificationCheck[];
+  provider: string;
+}
+
 export interface GateExplanationStep {
   step: number;
   gate: string;
@@ -685,6 +710,7 @@ export const AdaptiveAPI = {
     password: string;
     experience_level: ExperienceLevel;
     role?: 'learner' | 'instructor';
+    invite_code?: string;
   }) =>
     requestJson<AuthResponse>('/auth/register', {
       method: 'POST',
@@ -819,6 +845,21 @@ export const AdaptiveAPI = {
     use_llm?: boolean;
   }) =>
     requestJson<TutorAskResponse>('/tutor/ask', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  repairCircuit: (payload: {
+    learner_id?: string;
+    circuit?: CircuitSchema;
+    code?: string;
+    task_id?: string;
+    mode?: 'auto' | 'repair' | 'optimize';
+    shots?: number;
+    seed?: number;
+    use_llm?: boolean;
+  }) =>
+    requestJson<RepairCircuitResponse>('/tutor/repair', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

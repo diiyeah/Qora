@@ -50,23 +50,62 @@ export function CircuitCanvas({ circuit, onCircuitChange }: CircuitCanvasProps) 
       (g) => !(g.layer === layer && g.qubits.includes(qubit))
     );
 
-    // Prompt for params if it's a rotation gate
+    // Prompt for params if it's a rotation or phase gate
     let params: number[] = [];
-    if (['rx', 'ry', 'rz'].includes(gateName)) {
-      const angle = window.prompt(`Enter angle for ${gateName.toUpperCase()} gate (e.g. 1.57):`, '1.57');
+    if (['rx', 'ry', 'rz', 'p'].includes(gateName)) {
+      const angle = window.prompt(
+        `Enter angle in radians for ${gateName.toUpperCase()} gate (e.g. 1.57):`,
+        '1.57'
+      );
       if (angle === null) return; // User cancelled
       params = [parseFloat(angle) || 0];
     }
 
     let qubits = [qubit];
-    if (gateName === 'cx' || gateName === 'swap') {
-      const target = window.prompt(`Enter target qubit for ${gateName.toUpperCase()} (control is ${qubit}):`, ((qubit + 1) % circuit.num_qubits).toString());
+    if (gateName === 'cx' || gateName === 'cz' || gateName === 'swap') {
+      const roleLabel = gateName === 'swap' ? 'second qubit' : 'target qubit';
+      const target = window.prompt(
+        `Enter ${roleLabel} for ${gateName.toUpperCase()} (first wire is ${qubit}):`,
+        ((qubit + 1) % circuit.num_qubits).toString()
+      );
       if (target === null) return;
-      const t = parseInt(target);
+      const t = parseInt(target, 10);
       if (t >= 0 && t < circuit.num_qubits && t !== qubit) {
         qubits = [qubit, t];
       } else {
-        alert("Invalid target qubit");
+        alert('Invalid second qubit index');
+        return;
+      }
+    } else if (gateName === 'ccx') {
+      if (circuit.num_qubits < 3) {
+        alert('CCX (Toffoli) requires at least 3 qubits in the circuit.');
+        return;
+      }
+      const defaultSecond = (qubit + 1) % circuit.num_qubits;
+      const defaultThird = (qubit + 2) % circuit.num_qubits;
+      const ctrl2Raw = window.prompt(
+        `Enter second control qubit for CCX (first control is ${qubit}):`,
+        defaultSecond.toString()
+      );
+      if (ctrl2Raw === null) return;
+      const targetRaw = window.prompt(
+        `Enter target qubit for CCX (controls: ${qubit}, ${ctrl2Raw}):`,
+        defaultThird.toString()
+      );
+      if (targetRaw === null) return;
+      const c2 = parseInt(ctrl2Raw, 10);
+      const t = parseInt(targetRaw, 10);
+      const unique = new Set([qubit, c2, t]);
+      if (
+        unique.size === 3 &&
+        c2 >= 0 &&
+        c2 < circuit.num_qubits &&
+        t >= 0 &&
+        t < circuit.num_qubits
+      ) {
+        qubits = [qubit, c2, t];
+      } else {
+        alert('CCX requires three distinct valid qubit indices.');
         return;
       }
     }
@@ -74,8 +113,8 @@ export function CircuitCanvas({ circuit, onCircuitChange }: CircuitCanvasProps) 
     newCircuit.gates.push({
       name: gateName,
       qubits: qubits,
+      params: params,
       layer: layer,
-      ...(params.length > 0 ? { params } : {})
     });
     
     onCircuitChange(newCircuit);
@@ -181,6 +220,64 @@ export function CircuitCanvas({ circuit, onCircuitChange }: CircuitCanvasProps) 
                 <line x1={cx} y1={tCy - 8} x2={cx} y2={tCy + 8} stroke="#60A5FA" strokeWidth="2" />
               </g>
             );
+          } else if (gate.name === 'cz') {
+            const targetQ = gate.qubits[1];
+            const tCy = PADDING + targetQ * QUBIT_HEIGHT;
+            gateVisual = (
+              <g
+                onClick={() => handleGateClick(idx)}
+                className="cursor-pointer"
+                role="button"
+                aria-label={`CZ gate connecting qubits ${qMain} and ${targetQ}`}
+                tabIndex={0}
+                onKeyDown={(e) => e.key === 'Enter' && handleGateClick(idx)}
+              >
+                <line x1={cx} y1={cy} x2={cx} y2={tCy} stroke="#A78BFA" strokeWidth="2" />
+                <circle cx={cx} cy={cy} r="6" fill="#A78BFA" />
+                <circle cx={cx} cy={tCy} r="6" fill="#A78BFA" />
+              </g>
+            );
+          } else if (gate.name === 'swap') {
+            const targetQ = gate.qubits[1];
+            const tCy = PADDING + targetQ * QUBIT_HEIGHT;
+            gateVisual = (
+              <g
+                onClick={() => handleGateClick(idx)}
+                className="cursor-pointer"
+                role="button"
+                aria-label={`SWAP gate exchanging qubits ${qMain} and ${targetQ}`}
+                tabIndex={0}
+                onKeyDown={(e) => e.key === 'Enter' && handleGateClick(idx)}
+              >
+                <line x1={cx} y1={cy} x2={cx} y2={tCy} stroke="#34D399" strokeWidth="2" />
+                <line x1={cx - 6} y1={cy - 6} x2={cx + 6} y2={cy + 6} stroke="#34D399" strokeWidth="2" />
+                <line x1={cx - 6} y1={cy + 6} x2={cx + 6} y2={cy - 6} stroke="#34D399" strokeWidth="2" />
+                <line x1={cx - 6} y1={tCy - 6} x2={cx + 6} y2={tCy + 6} stroke="#34D399" strokeWidth="2" />
+                <line x1={cx - 6} y1={tCy + 6} x2={cx + 6} y2={tCy - 6} stroke="#34D399" strokeWidth="2" />
+              </g>
+            );
+          } else if (gate.name === 'ccx' && gate.qubits.length === 3) {
+            const c2Y = PADDING + gate.qubits[1] * QUBIT_HEIGHT;
+            const tCy = PADDING + gate.qubits[2] * QUBIT_HEIGHT;
+            const minY = Math.min(cy, c2Y, tCy);
+            const maxY = Math.max(cy, c2Y, tCy);
+            gateVisual = (
+              <g
+                onClick={() => handleGateClick(idx)}
+                className="cursor-pointer"
+                role="button"
+                aria-label={`CCX Toffoli gate on controls ${gate.qubits[0]}, ${gate.qubits[1]} and target ${gate.qubits[2]}`}
+                tabIndex={0}
+                onKeyDown={(e) => e.key === 'Enter' && handleGateClick(idx)}
+              >
+                <line x1={cx} y1={minY} x2={cx} y2={maxY} stroke="#F59E0B" strokeWidth="2" />
+                <circle cx={cx} cy={cy} r="6" fill="#F59E0B" />
+                <circle cx={cx} cy={c2Y} r="6" fill="#F59E0B" />
+                <circle cx={cx} cy={tCy} r="12" fill="#1E3A8A" stroke="#F59E0B" strokeWidth="2" />
+                <line x1={cx - 8} y1={tCy} x2={cx + 8} y2={tCy} stroke="#F59E0B" strokeWidth="2" />
+                <line x1={cx} y1={tCy - 8} x2={cx} y2={tCy + 8} stroke="#F59E0B" strokeWidth="2" />
+              </g>
+            );
           } else {
             gateVisual = (
               <g 
@@ -192,10 +289,10 @@ export function CircuitCanvas({ circuit, onCircuitChange }: CircuitCanvasProps) 
                 onKeyDown={(e) => e.key === 'Enter' && handleGateClick(idx)}
               >
                 <rect x={cx - 20} y={cy - 20} width="40" height="40" fill="#1E3A8A" stroke="#60A5FA" strokeWidth="2" rx="4" />
-                <text x={cx} y={cy + 5} fill="white" fontSize="16" textAnchor="middle" fontFamily="monospace" aria-hidden="true">
+                <text x={cx} y={cy + 5} fill="white" fontSize={gate.name.length > 2 ? '12' : '16'} textAnchor="middle" fontFamily="monospace" aria-hidden="true">
                   {gate.name.toUpperCase()}
                 </text>
-                {gate.params && (
+                {gate.params && gate.params.length > 0 && (
                   <text x={cx} y={cy + 30} fill="#9CA3AF" fontSize="10" textAnchor="middle" aria-hidden="true">
                     ({gate.params.map(p => p.toFixed(2)).join(',')})
                   </text>

@@ -1,5 +1,6 @@
 """Application service orchestrating lessons, grading, hints, misconceptions, mastery, recommendations, and challenges."""
 
+import time
 import uuid
 
 from packages.schema.adaptive import (
@@ -20,6 +21,8 @@ from packages.schema.adaptive import (
     LessonProgressUpdateResponse,
     MasteryHistoryPoint,
     RecommendationResponse,
+    RepairCircuitRequest,
+    RepairCircuitResponse,
     SolutionResponse,
     SubmitAttemptRequest,
     TutorAskRequest,
@@ -43,6 +46,7 @@ from services.api.errors import PlatformError
 from services.api.tutor.assistant import answer_tutor_question
 from services.api.tutor.explainer import explain_circuit
 from services.api.tutor.provider import get_llm_provider
+from services.api.tutor.repair import repair_circuit_with_stats
 
 
 class AdaptiveLearningService:
@@ -335,7 +339,25 @@ class AdaptiveLearningService:
             mastery_traces=traces,
             diagnosis_status=diagnosis_status,
             misconceptions=misconceptions,
+            assessment_phase=request.assessment_phase,
         )
+
+        if misconceptions or diagnosis_status in {"confirmed_misconception", "insufficient_evidence"}:
+            self.storage.log_development_ai_event(
+                learner_id=learner_id,
+                event_type="diagnosis",
+                task_id=task.summary.task_id,
+                ai_diagnosis_category=(
+                    misconceptions[0].misconception_code
+                    if misconceptions
+                    else diagnosis_status
+                ),
+                state_fidelity=evaluation.state_fidelity,
+                measurement_tvd=evaluation.measurement_tvd,
+                execution_outcome="success" if evaluation.passed else "rejected",
+                provider="deterministic_quantum_counterfactual",
+                created_at=submitted_at,
+            )
 
         if misconceptions:
             self.storage.log_ai_interaction(
@@ -431,6 +453,19 @@ class AdaptiveLearningService:
                 "validated": record.validation.valid,
             },
         )
+        self.storage.log_development_ai_event(
+            learner_id=request.learner_id,
+            event_type="challenge_generation",
+            task_id=record.challenge.task_id,
+            verified=record.validation.valid,
+            gate_count_before=(
+                len(internal_spec.verification.reference_circuit.gates)
+                if internal_spec.verification.reference_circuit is not None
+                else None
+            ),
+            execution_outcome="success" if record.validation.valid else "rejected",
+            provider=provider,
+        )
         return record
 
     # --- Tutor Service (Feature Group C) ---
@@ -448,7 +483,21 @@ class AdaptiveLearningService:
             circuit = task.summary.starter_circuit
         if circuit is None:
             raise PlatformError("syntax", "Provide a 'circuit', 'code', 'lesson_id', or 'task_id' with a circuit.")
-        return explain_circuit(circuit, use_llm=request.use_llm)
+        started = time.perf_counter()
+        resp = explain_circuit(circuit, use_llm=request.use_llm)
+        runtime_ms = round((time.perf_counter() - started) * 1000.0, 3)
+        self.storage.log_development_ai_event(
+            learner_id=None,
+            event_type="explain",
+            task_id=request.task_id,
+            gate_count_before=int(resp.circuit_metrics.get("total_gates", len(circuit.gates))),
+            depth_before=int(resp.circuit_metrics.get("depth", 0)),
+            cnot_count_before=int(resp.circuit_metrics.get("cnot_count", 0)),
+            execution_outcome="success",
+            provider=resp.provider,
+            runtime_ms=runtime_ms,
+        )
+        return resp
 
     def ask_tutor(self, request: TutorAskRequest) -> TutorAskResponse:
         task = None
@@ -467,18 +516,122 @@ class AdaptiveLearningService:
             except PlatformError:
                 pass
 
+        started = time.perf_counter()
         resp = answer_tutor_question(
             request,
             task=task,
             learner_states=states,
             active_misconceptions=misconceptions,
         )
+        runtime_ms = round((time.perf_counter() - started) * 1000.0, 3)
         self.storage.log_ai_interaction(
             learner_id=request.learner_id,
             interaction_type="tutor_ask",
             provider=resp.provider,
             prompt_summary=request.question[:180],
             response_payload={"detected_issues": resp.detected_issues},
+        )
+        self.storage.log_development_ai_event(
+            learner_id=request.learner_id,
+            event_type="diagnosis",
+            task_id=request.task_id,
+            ai_diagnosis_category=(
+                misconceptions[0].misconception_code
+                if misconceptions
+                else ("detected_issue" if resp.detected_issues else "none")
+            ),
+            gate_count_before=(
+                int(resp.circuit_metrics.get("total_gates", 0))
+                if resp.circuit_metrics
+                else None
+            ),
+            depth_before=(
+                int(resp.circuit_metrics.get("depth", 0))
+                if resp.circuit_metrics
+                else None
+            ),
+            cnot_count_before=(
+                int(resp.circuit_metrics.get("cnot_count", 0))
+                if resp.circuit_metrics
+                else None
+            ),
+            execution_outcome="success",
+            provider=resp.provider,
+            runtime_ms=runtime_ms,
+        )
+        return resp
+
+    def repair_circuit_request(self, request: RepairCircuitRequest) -> RepairCircuitResponse:
+        task = None
+        if request.task_id:
+            task = self.resolve_task(request.task_id)
+
+        circuit: Circuit | None = request.circuit
+        if circuit is None and request.code:
+            circuit = compile_code_to_circuit(request.code, task_id=request.task_id)
+        if circuit is None and task is not None:
+            circuit = task.summary.starter_circuit
+        if circuit is None:
+            raise PlatformError("syntax", "Provide a 'circuit', 'code', or 'task_id' with a starter circuit.")
+
+        started = time.perf_counter()
+        resp, repair_stats = repair_circuit_with_stats(circuit, request, task=task)
+        runtime_ms = round((time.perf_counter() - started) * 1000.0, 3)
+        self.storage.log_ai_interaction(
+            learner_id=request.learner_id,
+            interaction_type="circuit_repair",
+            provider=resp.provider,
+            prompt_summary=f"mode={request.mode}, task={request.task_id or 'workspace'}",
+            response_payload={
+                "verified": resp.verified,
+                "status": resp.status,
+                "rules_applied": resp.rules_applied,
+            },
+        )
+        m_before = resp.metrics_before or {}
+        m_after = resp.metrics_after or {}
+        is_opt = resp.mode_used == "optimize"
+        self.storage.log_development_ai_event(
+            learner_id=request.learner_id,
+            event_type="optimization" if is_opt else "repair",
+            task_id=request.task_id,
+            circuit_id=circuit.metadata.task_id,
+            repair_strategy="ai_assisted" if is_opt else "execution_guided",
+            repair_status=resp.status,
+            circuit_equivalent=(
+                resp.state_fidelity >= 0.99
+                if resp.state_fidelity is not None and (task is None or is_opt)
+                else None
+            ),
+            task_correct=resp.verified if task is not None else None,
+            verified=resp.verified,
+            repair_iterations=int(repair_stats["candidates_evaluated"]),
+            gate_count_before=(
+                int(m_before["total_gates"]) if "total_gates" in m_before else len(circuit.gates)
+            ),
+            gate_count_after=(
+                int(m_after["total_gates"])
+                if "total_gates" in m_after
+                else (len(resp.repaired_circuit.gates) if resp.repaired_circuit is not None else None)
+            ),
+            depth_before=(
+                int(m_before["qiskit_depth"])
+                if "qiskit_depth" in m_before
+                else (int(m_before["depth"]) if "depth" in m_before else None)
+            ),
+            depth_after=(
+                int(m_after["qiskit_depth"])
+                if "qiskit_depth" in m_after
+                else (int(m_after["depth"]) if "depth" in m_after else None)
+            ),
+            cnot_count_before=int(m_before["cnot_count"]) if "cnot_count" in m_before else None,
+            cnot_count_after=int(m_after["cnot_count"]) if "cnot_count" in m_after else None,
+            state_fidelity=resp.state_fidelity,
+            measurement_tvd=resp.measurement_tvd,
+            execution_outcome="success" if resp.verified else "rejected",
+            backend="aer",
+            runtime_ms=runtime_ms,
+            provider=resp.provider,
         )
         return resp
 

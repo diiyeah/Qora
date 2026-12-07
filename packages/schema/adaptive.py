@@ -12,6 +12,21 @@ RecommendationCategory = Literal["remediate", "review", "advance", "challenge"]
 ActivityType = Literal["lesson", "challenge", "revision", "algorithm", "hint"]
 LessonStage = Literal["explanation", "math", "visualization", "circuit", "quiz", "practice"]
 DiagnosisStatus = Literal["passed", "confirmed_misconception", "insufficient_evidence"]
+CohortType = Literal["synthetic", "developer_test", "pilot", "human_participant"]
+DatasetCohortScope = Literal["synthetic", "developer_test", "pilot", "human_participant", "mixed"]
+ConsentStatus = Literal["not_requested", "granted", "declined", "withdrawn"]
+StudyCondition = Literal["adaptive", "static", "observational"]
+AssessmentPhase = Literal["pre_test", "practice", "post_test", "delayed_retention"]
+LearningEventPhase = Literal["pre_test", "practice", "post_test", "delayed_retention", "lesson_quiz"]
+DevelopmentEventType = Literal[
+    "diagnosis",
+    "repair",
+    "optimization",
+    "explain",
+    "challenge_generation",
+    "simulation",
+    "sandbox_execution",
+]
 ChallengeCategory = Literal[
     "conceptual",
     "mcq",
@@ -282,6 +297,29 @@ class RegisterRequest(ContractModel):
     experience_level: ExperienceLevel = "beginner"
     learning_goal: str | None = None
     role: Literal["learner", "instructor", "researcher"] = "learner"
+    invite_code: str | None = None
+
+
+class RoleInviteCreateRequest(ContractModel):
+    role: Literal["instructor", "researcher", "admin"] = "instructor"
+    max_uses: Annotated[int, Field(ge=1, le=500, strict=True)] = 1
+    ttl_hours: Annotated[int, Field(ge=1, le=8760, strict=True)] = 168
+
+
+class RoleInviteSummary(ContractModel):
+    invite_id: str
+    role: Literal["instructor", "researcher", "admin"]
+    created_by: str | None = None
+    max_uses: int
+    used_count: int
+    expires_at: str
+    revoked: bool
+    created_at: str
+
+
+class RoleInviteCreatedResponse(ContractModel):
+    invite_code: str
+    invite: RoleInviteSummary
 
 
 class LoginRequest(ContractModel):
@@ -339,6 +377,7 @@ class SubmitAttemptRequest(ContractModel):
     hints_used: Annotated[int, Field(ge=0, le=20, strict=True)] = 0
     duration_seconds: Annotated[float, Field(ge=0.0)] = 0.0
     submitted_at: str | None = None
+    assessment_phase: AssessmentPhase = "practice"
 
 
 class EvaluationFeedback(ContractModel):
@@ -375,6 +414,7 @@ class AttemptRecord(ContractModel):
     mastery_traces: list[MasteryRuleTrace]
     diagnosis_status: DiagnosisStatus = "passed"
     misconceptions: list[MisconceptionDiagnosis] = Field(default_factory=list)
+    assessment_phase: AssessmentPhase = "practice"
 
 
 class HintRequest(ContractModel):
@@ -579,6 +619,42 @@ class TutorAskResponse(ContractModel):
     step_by_step: list[GateExplanationStep] = Field(default_factory=list)
     detected_issues: list[str] = Field(default_factory=list)
     suggested_next_steps: list[str] = Field(default_factory=list)
+
+
+class RepairCircuitRequest(ContractModel):
+    learner_id: str | None = None
+    circuit: Circuit | None = None
+    code: str | None = None
+    task_id: str | None = None
+    mode: Literal["auto", "repair", "optimize"] = "auto"
+    shots: Annotated[int, Field(ge=64, le=8192, strict=True)] = 1024
+    seed: Annotated[int, Field(ge=0, le=2**32 - 1, strict=True)] = 42
+    use_llm: bool = False
+
+
+class RepairVerificationCheck(ContractModel):
+    check_name: str
+    passed: bool
+    detail: str
+
+
+class RepairCircuitResponse(ContractModel):
+    verified: bool
+    status: Literal["repaired_and_verified", "already_valid", "no_verified_repair_found"]
+    mode_used: Literal["repair", "optimize"]
+    original_circuit: Circuit
+    repaired_circuit: Circuit | None = None
+    original_code: str
+    repaired_code: str | None = None
+    code_diff: str = ""
+    rules_applied: list[str] = Field(default_factory=list)
+    metrics_before: dict[str, Any]
+    metrics_after: dict[str, Any] | None = None
+    state_fidelity: float | None = None
+    measurement_tvd: float | None = None
+    explanation: str
+    verification_checks: list[RepairVerificationCheck] = Field(default_factory=list)
+    provider: str = "deterministic"
 
 
 # --- Quantum Algorithm Library (Feature Group F) ---
@@ -817,3 +893,344 @@ class WorkspaceRecord(ContractModel):
     code: str
     selected_backend: str
     created_at: str
+
+
+# --- Stage 6: Consent, Privacy Governance, Research Dataset Export/Import & Experiments ---
+
+
+class ConsentUpdateRequest(ContractModel):
+    consent_status: Literal["granted", "declined", "withdrawn"]
+    consent_version: Annotated[str, Field(min_length=1, max_length=64)] = "irb-pending-v1"
+    purge_telemetry: bool = False
+
+
+class CohortAssignmentRequest(ContractModel):
+    cohort_type: CohortType
+    study_condition: StudyCondition | None = None
+    retention_policy: Literal["standard_90d", "course_semester_180d", "withdrawn_purge"] = "standard_90d"
+
+
+class ParticipantGovernanceStatus(ContractModel):
+    learner_id: str
+    pseudonym_id: str
+    cohort_type: CohortType
+    study_condition: StudyCondition | None = None
+    consent_status: ConsentStatus
+    consent_version: str | None = None
+    consent_timestamp: str | None = None
+    evaluation_participation: bool
+    withdrawn_at: str | None = None
+    retention_policy: str
+    research_expired_at: str | None = None
+    updated_at: str
+    ethics_notice: str
+
+
+class ResearchLearningEvent(ContractModel):
+    event_id: str
+    participant_id: str
+    cohort_type: CohortType
+    study_condition: StudyCondition | None = None
+    event_phase: LearningEventPhase = "practice"
+    lesson_id: str | None = None
+    concept_id: str
+    task_id: str
+    difficulty: Annotated[int, Field(ge=1, le=4, strict=True)]
+    attempt_number: Annotated[int, Field(ge=1, strict=True)]
+    correct: bool
+    score: Annotated[float, Field(ge=0.0, le=1.0)]
+    hints_used: Annotated[int, Field(ge=0, strict=True)] = 0
+    time_taken_seconds: Annotated[float, Field(ge=0.0)] | None = None
+    submission_type: Literal["circuit", "code", "assessment", "lesson_quiz"]
+    mastery_before: Annotated[float, Field(ge=0.0, le=1.0)] | None = None
+    mastery_after: Annotated[float, Field(ge=0.0, le=1.0)] | None = None
+    misconception_category: str | None = None
+    diagnosis_status: DiagnosisStatus = "passed"
+    timestamp: str
+
+
+class ResearchDevelopmentEvent(ContractModel):
+    event_id: str
+    participant_id: str | None = None
+    cohort_type: CohortType
+    event_type: DevelopmentEventType
+    task_id: str | None = None
+    circuit_id: str | None = None
+    ai_diagnosis_category: str | None = None
+    diagnosis_ground_truth: str | None = None
+    diagnosis_correct: bool | None = None
+    repair_strategy: Literal[
+        "one_shot", "execution_guided", "deterministic_standard", "ai_assisted", "none"
+    ] | None = None
+    repair_status: str | None = None
+    circuit_equivalent: bool | None = None
+    task_correct: bool | None = None
+    verified: bool | None = None
+    repair_iterations: Annotated[int, Field(ge=0, strict=True)] | None = None
+    gate_count_before: Annotated[int, Field(ge=0, strict=True)] | None = None
+    gate_count_after: Annotated[int, Field(ge=0, strict=True)] | None = None
+    depth_before: Annotated[int, Field(ge=0, strict=True)] | None = None
+    depth_after: Annotated[int, Field(ge=0, strict=True)] | None = None
+    cnot_count_before: Annotated[int, Field(ge=0, strict=True)] | None = None
+    cnot_count_after: Annotated[int, Field(ge=0, strict=True)] | None = None
+    state_fidelity: Annotated[float, Field(ge=0.0, le=1.0)] | None = None
+    measurement_tvd: Annotated[float, Field(ge=0.0, le=1.0)] | None = None
+    execution_outcome: Literal["success", "error", "timeout", "sandbox_violation", "rejected"]
+    runtime_ms: Annotated[float, Field(ge=0.0)] | None = None
+    timestamp: str
+
+
+class ResearchDatasetInclusionAudit(ContractModel):
+    consented_only: bool
+    allowed_cohorts: list[CohortType]
+    participants_included: int
+    excluded_non_consenting: int
+    excluded_declined: int
+    excluded_withdrawn: int
+    excluded_cohort_mismatch: int
+    excluded_expired: int = 0
+
+
+class ResearchDatasetMetadata(ContractModel):
+    dataset_id: str
+    dataset_version: str
+    schema_version: Literal["qora.research.v1"] = "qora.research.v1"
+    cohort_type: DatasetCohortScope
+    exported_at: str
+    source_system: str = "qora-api"
+    checksum_sha256: str
+    learning_event_count: int
+    development_event_count: int
+    inclusion_audit: ResearchDatasetInclusionAudit
+    ethics_and_privacy_notice: str
+    pseudonymization_limitations: str
+
+
+class ResearchDatasetBundle(ContractModel):
+    metadata: ResearchDatasetMetadata
+    learning_events: list[ResearchLearningEvent]
+    development_events: list[ResearchDevelopmentEvent]
+
+
+def _default_human_cohort_list() -> list[CohortType]:
+    return ["human_participant"]
+
+
+class ResearchExportRequest(ContractModel):
+    dataset_version: Annotated[str, Field(min_length=1, max_length=64)] = "1.0.0"
+    cohort_types: list[CohortType] = Field(default_factory=_default_human_cohort_list)
+    require_consent: bool = True
+    include_unattributed_dev_events: bool = False
+    include_lesson_quizzes: bool = True
+
+
+class ResearchImportRequest(ContractModel):
+    bundle: dict[str, Any]
+    verify_checksum: bool = True
+    allow_mixed_cohorts: bool = False
+
+
+class ResearchDatasetValidationIssue(ContractModel):
+    severity: Literal["error", "warning"]
+    code: str
+    message: str
+    record_id: str | None = None
+
+
+class ResearchDatasetSummary(ContractModel):
+    dataset_id: str
+    dataset_version: str
+    schema_version: str
+    cohort_type: DatasetCohortScope
+    imported_at: str
+    exported_at: str
+    checksum_sha256: str
+    learning_event_count: int
+    development_event_count: int
+
+
+class ResearchDatasetImportResponse(ContractModel):
+    valid: bool
+    summary: ResearchDatasetSummary
+    issues: list[ResearchDatasetValidationIssue] = Field(default_factory=list)
+
+
+class ConfidenceInterval(ContractModel):
+    lower: float
+    upper: float
+    level: float = 0.95
+    method: str
+
+
+class DiagnosisStrategyMetrics(ContractModel):
+    strategy_name: str
+    sample_size: int
+    accuracy: float
+    accuracy_ci: ConfidenceInterval
+    macro_precision: float
+    macro_recall: float
+    macro_f1: float
+    correction_evaluated_cases: int
+    correction_correctness_rate: float | None = None
+    per_category: list[MisconceptionEvalClassMetric]
+
+
+class Experiment1DiagnosisReport(ContractModel):
+    sample_size: int
+    missing_ground_truth_excluded: int
+    strategies: list[DiagnosisStrategyMetrics]
+    accuracy_delta_grounded_minus_generic: float
+    summary: str
+
+
+class RepairStrategyMetrics(ContractModel):
+    strategy_name: str
+    sample_size: int
+    repair_success_rate: float
+    repair_success_ci: ConfidenceInterval
+    circuit_equivalence_rate: float
+    task_correctness_rate: float
+    verification_failure_rate: float
+    mean_iterations: float
+    mean_runtime_ms: float
+    simulator_evaluations: int
+
+
+class Experiment2RepairReport(ContractModel):
+    sample_size: int
+    strategies: list[RepairStrategyMetrics]
+    task_correctness_delta: float
+    equivalence_vs_correctness_gap_note: str
+    summary: str
+
+
+class OptimizationStrategyMetrics(ContractModel):
+    strategy_name: str
+    sample_size: int
+    valid_optimization_rate: float
+    equivalence_preserved_rate: float
+    task_correctness_rate: float
+    mean_gate_reduction_pct: float
+    gate_reduction_ci: ConfidenceInterval
+    mean_depth_reduction_pct: float
+    depth_reduction_ci: ConfidenceInterval
+    mean_cnot_reduction_pct: float
+    mean_runtime_ms: float
+
+
+class Experiment3OptimizationReport(ContractModel):
+    sample_size: int
+    rejected_behavior_changing_count: int
+    strategies: list[OptimizationStrategyMetrics]
+    summary: str
+
+
+class AdaptiveCohortGroupStats(ContractModel):
+    condition: str
+    participant_count: int
+    event_count: int
+    pre_test_mean: float | None = None
+    post_test_mean: float | None = None
+    learning_gain_mean: float | None = None
+    learning_gain_ci: ConfidenceInterval | None = None
+    mean_time_to_mastery_seconds: float | None = None
+    mean_attempts_per_participant: float
+    mean_hints_per_attempt: float
+    retention_mean: float | None = None
+    retention_ci: ConfidenceInterval | None = None
+    concept_mastery_delta: dict[str, float]
+
+
+class Experiment4AdaptiveLearningReport(ContractModel):
+    cohort_type: DatasetCohortScope
+    comparative_design_supported: bool
+    causal_claim_permitted: bool
+    total_participants: int
+    total_events: int
+    missing_data_counts: dict[str, int]
+    groups: list[AdaptiveCohortGroupStats]
+    between_group_gain_difference: float | None = None
+    hedges_g: float | None = None
+    welch_t_stat: float | None = None
+    p_value_approx: float | None = None
+    summary: str
+
+
+class ResearchExperimentsRequest(ContractModel):
+    dataset_id: str | None = None
+    source: Literal["synthetic_benchmark", "imported_dataset", "live_consented"] = "synthetic_benchmark"
+    cohort_types: list[CohortType] = Field(default_factory=_default_human_cohort_list)
+    seed: Annotated[int, Field(ge=0, le=2**32 - 1, strict=True)] = 42
+
+
+class ResearchEvaluationReport(ContractModel):
+    report_id: str
+    generated_at: str
+    dataset_id: str
+    dataset_version: str
+    schema_version: str
+    cohort_type: DatasetCohortScope
+    is_synthetic_benchmark: bool
+    seed: int
+    evaluation_config: dict[str, Any]
+    inclusion_rules: list[str]
+    exclusion_counts: dict[str, int]
+    sample_sizes: dict[str, int]
+    missing_data_summary: dict[str, int]
+    metric_definitions: dict[str, str]
+    uncertainty_method: str
+    experiment_1_diagnosis: Experiment1DiagnosisReport
+    experiment_2_repair: Experiment2RepairReport
+    experiment_3_optimization: Experiment3OptimizationReport
+    experiment_4_adaptive_learning: Experiment4AdaptiveLearningReport
+    limitations: list[str]
+    markdown_summary: str
+
+
+RetentionRunStatus = Literal["success", "partial_failure", "failed"]
+
+
+class RetentionCleanupRequest(ContractModel):
+    dry_run: bool = True
+    as_of: str | None = None
+    include_imported_datasets: bool = False
+    imported_retention_days: Annotated[int, Field(ge=1, le=3650, strict=True)] = 180
+    cohort_types: list[CohortType] | None = None
+
+
+class RetentionParticipantAction(ContractModel):
+    pseudonym_id: str
+    cohort_type: CohortType
+    consent_status: ConsentStatus
+    retention_policy: str
+    retention_start_at: str | None = None
+    expires_at: str | None = None
+    action: Literal[
+        "eligible_dry_run",
+        "purged",
+        "skipped_active",
+        "skipped_unconsented",
+        "skipped_unknown_policy",
+        "skipped_invalid_timestamp",
+        "already_finalized",
+        "failed",
+    ]
+    deleted_counts_by_table: dict[str, int] = Field(default_factory=dict)
+    note: str | None = None
+
+
+class RetentionCleanupRecord(ContractModel):
+    cleanup_id: str
+    executed_at: str
+    as_of_timestamp: str
+    policy_applied: str
+    dry_run: bool
+    status: RetentionRunStatus
+    affected_participants: int
+    affected_records: int
+    skipped_unknown_policy: int
+    deleted_counts_by_table: dict[str, int]
+    affected_pseudonyms: list[str]
+    participant_actions: list[RetentionParticipantAction]
+    warnings: list[str]
+    errors: list[str]

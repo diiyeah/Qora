@@ -13,6 +13,7 @@ export default function SignUp() {
   const [password, setPassword] = useState('');
   const [experienceLevel, setExperienceLevel] = useState<ExperienceLevel>('beginner');
   const [role, setRole] = useState<'learner' | 'instructor'>('learner');
+  const [inviteCode, setInviteCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -28,6 +29,9 @@ export default function SignUp() {
         password,
         experience_level: experienceLevel,
         role,
+        ...(role === 'instructor' && inviteCode.trim()
+          ? { invite_code: inviteCode.trim() }
+          : {}),
       });
       saveAuthSession(auth);
       router.push('/learning');
@@ -113,6 +117,21 @@ export default function SignUp() {
               <option value="instructor">Instructor (Course Cohort Analytics)</option>
             </select>
           </div>
+          {role === 'instructor' && (
+            <div>
+              <label className="block text-sm font-medium text-muted mb-1">
+                Instructor Invite Code
+              </label>
+              <input
+                type="text"
+                required
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.target.value)}
+                className="w-full bg-background border border-borders rounded-md p-2 text-textMain font-mono text-sm focus:outline-none focus:border-primary"
+                placeholder="qora_inst_..."
+              />
+            </div>
+          )}
           <div>
             <label className="block text-sm font-medium text-muted mb-1">
               Password (min 6 characters)

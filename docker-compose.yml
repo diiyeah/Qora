@@ -7,8 +7,15 @@ services:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     volumes:
       - qora_data:/app/data
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 2g
     init: true
 
 volumes:
   qora_data:
-

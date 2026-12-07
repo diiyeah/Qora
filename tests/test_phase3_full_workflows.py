@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from services.api.adaptive.curriculum import CONCEPTS
+from services.api.adaptive.storage import LearnerStorage
 from services.api.main import app
 
 
@@ -213,6 +214,7 @@ def test_structured_lessons_hidden_tests_depth_hints_and_insufficient_evidence(
         # 3. Insufficient-evidence handling (wrong gate without specific misconception signature)
         uncertain_attempt = client.post(
             f"/v1/learners/{learner_id}/attempts",
+            headers=headers,
             json={
                 "task_id": "task_bit_flip_x",
                 "submission_type": "circuit",
@@ -320,15 +322,36 @@ def test_deterministic_ai_tutor_eight_algorithms_and_instructor_rbac(
         )
         assert forbidden.status_code == 403
 
-        instructor = client.post(
+        # Open self-registration as instructor without invite code must be rejected (403)
+        uninvited_prof = client.post(
+            "/v1/auth/register",
+            json={
+                "username": "uninvited_prof",
+                "password": "ProfPassword123",
+                "display_name": "Uninvited Prof",
+                "role": "instructor",
+            },
+        )
+        assert uninvited_prof.status_code == 403
+
+        # Register instructor using persisted invite code
+        invite = LearnerStorage(tmp_path / "phase3_tutor_algs.db").create_role_invite(
+            role="instructor",
+            created_by="test_setup",
+            max_uses=1,
+        )
+        instructor_resp = client.post(
             "/v1/auth/register",
             json={
                 "username": "prof_rbac",
                 "password": "ProfPassword123",
                 "display_name": "Professor Q",
                 "role": "instructor",
+                "invite_code": invite.invite_code,
             },
-        ).json()
+        )
+        assert instructor_resp.status_code == 201
+        instructor = instructor_resp.json()
         allowed = client.get(
             "/v1/instructor/analytics",
             headers={"Authorization": f"Bearer {instructor['access_token']}"},

@@ -13,11 +13,74 @@ from services.api.errors import PlatformError
 
 _PBKDF2_ITERATIONS = 120_000
 _TOKEN_TTL_HOURS = 72
+_DEV_DEFAULT_SECRET = "qora-dev-phase3-secret-change-in-prod"
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def is_production_mode() -> bool:
+    env = os.environ.get("QORA_ENV", os.environ.get("QORA_ENVIRONMENT", "development")).strip().lower()
+    return env in {"prod", "production"}
+
+
+def is_strict_auth_enabled() -> bool:
+    raw = os.environ.get("QORA_STRICT_AUTH", "").strip().lower()
+    if raw in _TRUE_VALUES:
+        return True
+    if raw in _FALSE_VALUES:
+        return False
+    return is_production_mode()
+
+
+def get_demo_learner_id() -> str:
+    return os.environ.get("QORA_DEMO_LEARNER_ID", "demo-learner").strip() or "demo-learner"
+
+
+def is_demo_learner_allowed() -> bool:
+    raw = os.environ.get("QORA_ALLOW_DEMO_LEARNER", "").strip().lower()
+    if raw in _TRUE_VALUES:
+        return True
+    if raw in _FALSE_VALUES:
+        return False
+    return not is_production_mode()
+
+
+def validate_auth_configuration() -> None:
+    """Validate secret strength and auth configuration (enforces strong secret in production)."""
+    if not is_production_mode():
+        return
+    secret = os.environ.get("QORA_AUTH_SECRET", "").strip()
+    if not secret or secret == _DEV_DEFAULT_SECRET or len(secret) < 32:
+        raise RuntimeError(
+            "Invalid production authentication configuration: QORA_AUTH_SECRET must be set to a "
+            "non-default secret of at least 32 characters when QORA_ENV=production."
+        )
 
 
 def _get_auth_secret() -> bytes:
-    secret = os.environ.get("QORA_AUTH_SECRET", "qora-dev-phase3-secret-change-in-prod")
+    validate_auth_configuration()
+    secret = os.environ.get("QORA_AUTH_SECRET", _DEV_DEFAULT_SECRET)
     return secret.encode("utf-8")
+
+
+def hash_invite_code(invite_code: str) -> str:
+    """Hash a privileged registration invite code using SHA-256."""
+    return hashlib.sha256(invite_code.strip().encode("utf-8")).hexdigest()
+
+
+def verify_env_invite_code(invite_code: str, role: str) -> bool:
+    """Optionally validate against server environment invite secrets when configured."""
+    if role == "admin":
+        return False
+    candidates = [
+        os.environ.get("QORA_PRIVILEGED_INVITE_CODE", "").strip(),
+    ]
+    if role == "instructor":
+        candidates.append(os.environ.get("QORA_INSTRUCTOR_INVITE_CODE", "").strip())
+    elif role == "researcher":
+        candidates.append(os.environ.get("QORA_RESEARCHER_INVITE_CODE", "").strip())
+    cleaned = invite_code.strip()
+    return any(c and hmac.compare_digest(cleaned, c) for c in candidates)
 
 
 def hash_password(password: str) -> str:

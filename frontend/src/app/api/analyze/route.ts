@@ -7,7 +7,7 @@ export async function POST(req: NextRequest) {
     circuit: normalizeCircuitForBackend(body?.circuit),
     ideal_counts: body?.ideal_counts ?? null,
     noisy_counts: body?.noisy_counts ?? null,
-    shots: body?.shots ?? null,
+    shots: Number(body?.shots ?? 1024),
   };
   return proxyJsonPost('/v1/analyze', payload);
 }

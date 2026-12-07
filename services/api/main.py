@@ -1,8 +1,11 @@
 """FastAPI application; run with uvicorn services.api.main:app."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+import time
 from typing import Any, Literal
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -10,7 +13,9 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
 from packages.schema.api import ErrorInfo, ErrorResponse, SimulationRequest, SimulationResult
+from services.api.adaptive.auth import validate_auth_configuration
 from services.api.adaptive.router import adaptive_router
+from services.api.adaptive.storage import LearnerStorage
 from services.api.analyze.metrics import analyze_circuit
 from services.api.analyze.noise import evaluate_noise_sensitivity
 from services.api.convert.qiskit import qasm_to_schema, schema_to_code, schema_to_qiskit
@@ -20,10 +25,17 @@ from services.api.simulate import simulate_bell
 from services.api.simulate.runner import simulate_arbitrary_circuit
 from packages.schema.models import Circuit
 
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    validate_auth_configuration()
+    yield
+
+
 app = FastAPI(
     title="Qora Quantum API",
     version="0.1.0",
     description="Quantum development, simulation, and Phase 3 adaptive learning API.",
+    lifespan=_lifespan,
 )
 app.add_middleware(
     CORSMiddleware,
@@ -143,21 +155,82 @@ class CircuitSimulationRequest(BaseModel):
     include_per_gate_states: bool = True
 
 
+def _maybe_log_dev_telemetry(
+    authorization: str | None,
+    *,
+    event_type: str,
+    circuit: Circuit | None = None,
+    backend: str | None = None,
+    execution_outcome: str = "success",
+    runtime_ms: float | None = None,
+) -> None:
+    """Persist structured development telemetry only for Bearer-authenticated callers."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return
+    token = authorization[7:].strip()
+    if not token:
+        return
+    try:
+        storage = LearnerStorage()
+        user = storage.get_user_from_token(token)
+        metrics = analyze_circuit(circuit)["metrics"] if circuit is not None else {}
+        storage.log_development_ai_event(
+            learner_id=user.learner_id,
+            event_type=event_type,
+            task_id=circuit.metadata.task_id if circuit is not None else None,
+            gate_count_before=int(metrics["total_gates"]) if "total_gates" in metrics else None,
+            depth_before=int(metrics["depth"]) if "depth" in metrics else None,
+            cnot_count_before=int(metrics["cnot_count"]) if "cnot_count" in metrics else None,
+            execution_outcome=execution_outcome,
+            backend=backend,
+            runtime_ms=runtime_ms,
+            provider=backend or "aer",
+        )
+    except Exception:
+        # Telemetry must never interfere with core simulation or error contracts.
+        return
+
+
 @router.post(
     "/simulate/circuit",
     tags=["simulation"],
     responses={422: {"model": ErrorResponse}, 500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
 )
-def simulate_circuit(request: CircuitSimulationRequest) -> dict[str, Any]:
+def simulate_circuit(
+    request: CircuitSimulationRequest,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
     """Run an arbitrary validated Circuit on the selected quantum simulator with Bloch evolution."""
-    return simulate_arbitrary_circuit(
-        request.circuit,
-        backend=request.backend,
-        shots=request.shots,
-        noise=request.noise,
-        seed=request.seed,
-        include_per_gate_states=request.include_per_gate_states,
-    )
+    started = time.perf_counter()
+    try:
+        out = simulate_arbitrary_circuit(
+            request.circuit,
+            backend=request.backend,
+            shots=request.shots,
+            noise=request.noise,
+            seed=request.seed,
+            include_per_gate_states=request.include_per_gate_states,
+        )
+        _maybe_log_dev_telemetry(
+            authorization,
+            event_type="simulation",
+            circuit=request.circuit,
+            backend=request.backend,
+            execution_outcome="success",
+            runtime_ms=round((time.perf_counter() - started) * 1000.0, 3),
+        )
+        return out
+    except PlatformError as exc:
+        outcome = "timeout" if exc.error.type == "timeout" else "error"
+        _maybe_log_dev_telemetry(
+            authorization,
+            event_type="simulation",
+            circuit=request.circuit,
+            backend=request.backend,
+            execution_outcome=outcome,
+            runtime_ms=round((time.perf_counter() - started) * 1000.0, 3),
+        )
+        raise
 
 
 class SandboxExecuteRequest(BaseModel):
@@ -168,35 +241,63 @@ class SandboxExecuteRequest(BaseModel):
 
 
 @router.post("/sandbox/execute", tags=["sandbox"])
-def sandbox_execute(request: SandboxExecuteRequest) -> dict[str, Any]:
+def sandbox_execute(
+    request: SandboxExecuteRequest,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
     """Execute Qiskit code in the isolated sandbox and simulate the resulting circuit."""
-    raw = execute_sandboxed_code(request.code)
-    gates_raw = raw.get("gates", [])
-    normalized_gates = [
-        {
-            "name": str(g["name"]).lower(),
-            "qubits": list(g["qubits"]),
-            "params": [float(p) for p in g.get("params", [])],
-            "layer": int(g.get("layer", idx)),
-        }
-        for idx, g in enumerate(gates_raw)
-    ]
-    circuit = Circuit.model_validate(
-        {
-            "num_qubits": raw["num_qubits"],
-            "num_clbits": raw["num_clbits"],
-            "gates": normalized_gates,
-            "measurements": raw.get("measurements", []),
-            "metadata": {"framework": request.framework, "task_id": None},
-        }
-    )
-    sim_results = simulate_arbitrary_circuit(
-        circuit,
-        backend=request.backend,
-        shots=request.shots,
-        include_per_gate_states=True,
-    )
-    return {"circuit": circuit.model_dump(mode="json"), "results": sim_results}
+    started = time.perf_counter()
+    try:
+        raw = execute_sandboxed_code(request.code)
+        gates_raw = raw.get("gates", [])
+        normalized_gates = [
+            {
+                "name": str(g["name"]).lower(),
+                "qubits": list(g["qubits"]),
+                "params": [float(p) for p in g.get("params", [])],
+                "layer": int(g.get("layer", idx)),
+            }
+            for idx, g in enumerate(gates_raw)
+        ]
+        circuit = Circuit.model_validate(
+            {
+                "num_qubits": raw["num_qubits"],
+                "num_clbits": raw["num_clbits"],
+                "gates": normalized_gates,
+                "measurements": raw.get("measurements", []),
+                "metadata": {"framework": request.framework, "task_id": None},
+            }
+        )
+        sim_results = simulate_arbitrary_circuit(
+            circuit,
+            backend=request.backend,
+            shots=request.shots,
+            include_per_gate_states=True,
+        )
+        _maybe_log_dev_telemetry(
+            authorization,
+            event_type="sandbox_execution",
+            circuit=circuit,
+            backend=request.backend,
+            execution_outcome="success",
+            runtime_ms=round((time.perf_counter() - started) * 1000.0, 3),
+        )
+        return {"circuit": circuit.model_dump(mode="json"), "results": sim_results}
+    except PlatformError as exc:
+        outcome = (
+            "sandbox_violation"
+            if exc.error.type == "sandbox_violation"
+            else ("timeout" if exc.error.type == "timeout" else "error")
+        )
+        _maybe_log_dev_telemetry(
+            authorization,
+            event_type="sandbox_execution",
+            circuit=None,
+            backend=request.backend,
+            execution_outcome=outcome,
+            runtime_ms=round((time.perf_counter() - started) * 1000.0, 3),
+        )
+        raise
 
 
 class AnalyzeRequest(BaseModel):
