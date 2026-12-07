@@ -29,7 +29,7 @@ export function ResultsPanel({ circuitSchema, results, isLoading, error }: Resul
   }, [results]);
   if (isLoading) {
     return (
-      <div className="flex-1 flex items-center justify-center text-gray-400">
+      <div className="flex-1 flex items-center justify-center text-slate-500">
         <p>Running simulation...</p>
       </div>
     );
@@ -37,7 +37,7 @@ export function ResultsPanel({ circuitSchema, results, isLoading, error }: Resul
 
   if (error) {
     return (
-      <div className="flex-1 p-4 text-red-400 bg-red-900/20 rounded">
+      <div className="flex-1 p-4 text-red-700 bg-red-900/20 rounded">
         <p className="font-semibold mb-2">Simulation Error</p>
         <pre className="text-sm overflow-auto">{error}</pre>
       </div>
@@ -58,7 +58,7 @@ export function ResultsPanel({ circuitSchema, results, isLoading, error }: Resul
       
       {results.per_gate_states && results.per_gate_states.length > 0 && (
         <div className="mb-8">
-          <h3 className="text-sm font-semibold text-gray-300 mb-2 uppercase tracking-wider">Gate-by-Gate Evolution</h3>
+          <h3 className="text-sm font-semibold text-slate-700 mb-2 uppercase tracking-wider">Gate-by-Gate Evolution</h3>
           
           <div className="flex gap-4 overflow-x-auto pb-4">
             {results.per_gate_states[evolutionStep].map((qState: any, idx: number) => (
@@ -72,8 +72,8 @@ export function ResultsPanel({ circuitSchema, results, isLoading, error }: Resul
             ))}
           </div>
           
-          <div className="flex items-center gap-4 mt-2 bg-gray-900 p-3 rounded-lg border border-gray-700">
-            <span className="text-sm text-gray-400">Step {evolutionStep}</span>
+          <div className="flex items-center gap-4 mt-2 bg-white p-3 rounded-lg border border-slate-200">
+            <span className="text-sm text-slate-500">Step {evolutionStep}</span>
             <input 
               type="range" 
               min="0" 
@@ -82,7 +82,7 @@ export function ResultsPanel({ circuitSchema, results, isLoading, error }: Resul
               onChange={(e) => setEvolutionStep(parseInt(e.target.value))}
               className="flex-1 accent-blue-500 cursor-pointer"
             />
-            <span className="text-sm text-gray-400">Max {results.per_gate_states.length - 1}</span>
+            <span className="text-sm text-slate-500">Max {results.per_gate_states.length - 1}</span>
           </div>
         </div>
       )}
@@ -100,11 +100,11 @@ export function ResultsPanel({ circuitSchema, results, isLoading, error }: Resul
       />
       
       <div className="mt-6">
-        <h3 className="text-sm text-gray-400 mb-2">Statevector (Final)</h3>
-        <div className="bg-gray-900 p-3 rounded overflow-x-auto border border-gray-700">
+        <h3 className="text-sm text-slate-500 mb-2">Statevector (Final)</h3>
+        <div className="bg-white p-3 rounded overflow-x-auto border border-slate-200">
           <table className="w-full text-sm text-left">
             <thead>
-              <tr className="text-gray-400 border-b border-gray-700">
+              <tr className="text-slate-500 border-b border-slate-200">
                 <th className="pb-2">State</th>
                 <th className="pb-2">Real</th>
                 <th className="pb-2">Imaginary</th>
@@ -116,7 +116,7 @@ export function ResultsPanel({ circuitSchema, results, isLoading, error }: Resul
                 if (Math.abs(amp[0]) < 1e-10 && Math.abs(amp[1]) < 1e-10) return null; // Skip near-zero states
                 return (
                   <tr key={idx} className="border-b border-gray-800 last:border-0">
-                    <td className="py-2 font-mono text-blue-400">|{stateStr}⟩</td>
+                    <td className="py-2 font-mono text-blue-700">|{stateStr}⟩</td>
                     <td className="py-2">{amp[0].toFixed(4)}</td>
                     <td className="py-2">{amp[1].toFixed(4)}</td>
                   </tr>

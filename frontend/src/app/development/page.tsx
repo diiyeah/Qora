@@ -1,5 +1,7 @@
 "use client";
 
+import Link from 'next/link';
+import { QuantumReveal } from '@/components/QuantumReveal';
 import React, { useState, useEffect } from 'react';
 import { CodeEditor } from '@/components/CodeEditor';
 import { ResultsPanel } from '@/components/ResultsPanel';
@@ -166,14 +168,25 @@ export default function DevelopmentMode() {
   };
 
   return (
-    <div className="h-screen bg-background text-textMain flex flex-col font-sans overflow-hidden">
+    <div className="qora-lab h-screen bg-background text-textMain flex flex-col font-sans overflow-hidden">
       {/* Top Navigation Bar */}
-      <header className="h-14 border-b border-borders bg-panels flex items-center justify-between px-4 shrink-0">
+      <header className="qora-header h-14 border-b border-borders bg-panels flex items-center justify-between px-4 shrink-0">
         <div className="flex items-center gap-6">
           <h1 className="text-lg font-bold text-primary tracking-wide">QORA</h1>
-          <div className="flex gap-2">
-            <span className="text-sm px-3 py-1 bg-borders rounded text-textMain">🧪 Development Lab</span>
-            <span className="text-sm px-3 py-1 hover:bg-borders rounded text-muted cursor-pointer transition-colors">📚 Learning</span>
+          <div className="flex items-center gap-2">
+            <Link
+              href="/development"
+              aria-current="page"
+              className="rounded-2xl bg-[#f0ebf8] px-4 py-2 text-base font-medium text-primary transition-colors"
+            >
+              🧪 Development Lab
+            </Link>
+            <Link
+              href="/learning"
+              className="rounded-2xl px-4 py-2 text-base font-medium text-muted transition-colors hover:bg-[#f0ebf8] hover:text-primary"
+            >
+              📚 Learning
+            </Link>
           </div>
         </div>
         
@@ -203,10 +216,10 @@ export default function DevelopmentMode() {
       </header>
       
       {/* 3-Pane Main Content */}
-      <div className="flex-1 flex overflow-hidden">
+      <div className="qora-columns flex-1 flex overflow-hidden">
         
         {/* Left Pane: Project / Files (Placeholder) */}
-        <div className="w-64 border-r border-borders bg-panels flex flex-col shrink-0">
+        <div className="qora-files w-64 border-r border-borders bg-panels flex flex-col shrink-0">
           <div className="p-3 text-xs font-semibold text-muted uppercase tracking-wider border-b border-borders">
             Workspace
           </div>
@@ -219,9 +232,9 @@ export default function DevelopmentMode() {
         </div>
         
         {/* Center Pane: Development (Code + Circuit + Results) */}
-        <div className="flex-1 flex flex-col min-w-0 bg-background overflow-y-auto">
+        <div className="qora-workbench flex-1 flex flex-col min-w-0 bg-background overflow-y-auto">
           {/* Editor Header */}
-          <div className="h-10 border-b border-borders flex items-center px-4 bg-panels shrink-0">
+          <div className="qora-editor-tabs h-10 border-b border-borders flex items-center px-4 bg-panels shrink-0">
             <div className="flex gap-4">
                <button 
                   className={`text-sm font-medium border-b-2 px-1 py-2 ${activeTab === 'code' ? 'border-primary text-primary' : 'border-transparent text-muted hover:text-textMain'}`}
@@ -239,7 +252,7 @@ export default function DevelopmentMode() {
           </div>
           
           {/* Main Editing Area */}
-          <div className="flex-1 relative min-h-[400px]">
+          <QuantumReveal key={activeTab} className="qora-editing flex-1 relative min-h-[400px]">
              {activeTab === 'builder' ? (
                 <CircuitBuilder circuit={schema} onChange={updateSchemaWithHistory} />
               ) : (
@@ -256,7 +269,7 @@ export default function DevelopmentMode() {
                   errorMessage={codeErrorMessage}
                 />
               )}
-          </div>
+          </QuantumReveal>
           
           {/* Results Area (Bottom Split) */}
           <div className="h-1/3 border-t border-borders bg-panels flex flex-col shrink-0 min-h-[300px]">
@@ -276,7 +289,7 @@ export default function DevelopmentMode() {
         </div>
         
         {/* Right Pane: AI Copilot */}
-        <div className="w-80 border-l border-borders bg-panels flex flex-col shrink-0 overflow-hidden">
+        <div className="qora-copilot w-80 border-l border-borders bg-panels flex flex-col shrink-0 overflow-hidden">
           <div className="h-10 border-b border-borders flex items-center px-4 shrink-0">
             <span className="text-sm font-medium text-primary flex items-center gap-2">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>

@@ -9,15 +9,15 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        background: '#0B0F14',
-        panels: '#111821',
-        borders: '#202A35',
-        primary: '#7C5CFF',
-        success: '#22C55E',
-        warning: '#F59E0B',
-        error: '#EF4444',
-        textMain: '#E6EDF3',
-        muted: '#8B98A7',
+        background: '#f7f7f2',
+        panels: '#ffffff',
+        borders: '#e5e4eb',
+        primary: '#7151b5',
+        success: '#26815e',
+        warning: '#a96812',
+        error: '#c43f4f',
+        textMain: '#303342',
+        muted: '#6f7280',
       },
       fontFamily: {
         sans: ['Inter', 'sans-serif'],
