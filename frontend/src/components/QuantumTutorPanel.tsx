@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AdaptiveAPI,
   ExplainCircuitResponse,
   RepairCircuitResponse,
   TutorAskResponse,
+  TutorProviderStatus,
 } from '@/lib/adaptiveClient';
 import type { CircuitSchema } from '@/lib/apiClient';
 import { canApplyVerifiedRepair } from '@/lib/devLabHelpers';
@@ -39,12 +40,21 @@ export function QuantumTutorPanel({
 }: QuantumTutorPanelProps) {
   const [question, setQuestion] = useState('');
   const [useLlm, setUseLlm] = useState(false);
+  const [llmStatus, setLlmStatus] = useState<TutorProviderStatus | null>(null);
+  const [llmStatusChecked, setLlmStatusChecked] = useState(false);
   const [askResult, setAskResult] = useState<TutorAskResponse | null>(null);
   const [explainResult, setExplainResult] = useState<ExplainCircuitResponse | null>(null);
   const [repairResult, setRepairResult] = useState<RepairCircuitResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [repairLoading, setRepairLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    AdaptiveAPI.getTutorProviderStatus()
+      .then((status) => setLlmStatus(status))
+      .catch(() => setLlmStatus(null))
+      .finally(() => setLlmStatusChecked(true));
+  }, []);
 
   const handleAsk = async (promptText?: string) => {
     const q = (promptText ?? question).trim();
@@ -133,12 +143,20 @@ export function QuantumTutorPanel({
           <input
             type="checkbox"
             checked={useLlm}
+            disabled={!llmStatus?.external_llm_configured}
             onChange={(e) => setUseLlm(e.target.checked)}
             className="accent-primary"
           />
-          Optional LLM
+          Optional external LLM
         </label>
       </div>
+      <p className="text-[10px] text-muted" role="status">
+        {!llmStatusChecked
+          ? 'Checking tutor provider configuration…'
+          : llmStatus?.external_llm_configured
+            ? `External provider configured (${llmStatus.configured_model}). When enabled, your question and circuit context are sent to it. Each answer reports which provider responded.`
+            : 'External LLM is not configured or could not be checked. Deterministic tutor responses are active.'}
+      </p>
 
       <div className="flex flex-wrap gap-1.5">
         <button

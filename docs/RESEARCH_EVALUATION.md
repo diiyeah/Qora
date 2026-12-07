@@ -18,12 +18,13 @@ Before making a classroom-effectiveness claim, use the readiness checklist in [C
 ## 2. Privacy, Pseudonymization & Consent Governance
 
 ### SQLite Separation (`v5_consent_and_research_telemetry`)
-Participant identities and consent governance are stored in `participant_governance` and identity/auth tables (`users`, `learners`, `learning_sessions`), separated cleanly from anonymized research export payloads and `imported_research_datasets` (`imported_learning_events`, `imported_development_events`).
+Participant identities and consent governance are stored in `participant_governance` and identity/auth tables (`users`, `learners`, `learning_sessions`), separately from pseudonymized research exports and `imported_research_datasets` (`imported_learning_events`, `imported_development_events`).
 
 ### Pseudonymization Approach & Limitations
 - Each participant receives a salted HMAC-SHA256 pseudonymous identifier `p_<16 hex>` derived from `QORA_RESEARCH_SALT` (kept independent from `QORA_AUTH_SECRET`).
-- Research exports strip all direct PII and secrets (`email`, `username`, `display_name`, `learner_id`, `password_hash`, bearer tokens, API keys, and free-text prompts/questions/raw goals) and run a recursive key + regex privacy guard before serialization and on import.
-- **Limitation (Pseudonymization ≠ Full Anonymization)**: Rare longitudinal submission trajectories, unique gate counts, or exact timestamps can still enable re-identification when linked against external course rosters or LMS logs. Exported research datasets must be treated as access-controlled sensitive data under institutional data-management rules.
+- Research exports strip direct identifiers and secrets, including school/class identifiers, contact details, account IDs, credentials, and free-text prompts/questions/raw goals. They run a recursive key + regex privacy guard before serialization and on import.
+- Event timestamps in exports are reduced to UTC calendar-day precision, and event IDs are reissued for each export to avoid direct joins to operational record IDs.
+- **Limitation (Pseudonymization ≠ Anonymization)**: Stable participant pseudonyms are needed for longitudinal analysis. Rare behavior sequences, task patterns, or linkage across exports may still enable re-identification. Treat every export as access-controlled sensitive data under the approved data-management plan; do not describe it as anonymous.
 
 ### Consent & Withdrawal Lifecycle
 - **Status values**: `not_requested`, `granted`, `declined`, `withdrawn`.
@@ -36,8 +37,8 @@ Participant identities and consent governance are stored in `participant_governa
 
 Every exported dataset bundle (`ResearchDatasetBundle`) contains:
 1. **`metadata` (`ResearchDatasetMetadata`)**: `dataset_id`, `dataset_version`, `schema_version='qora.research.v1'`, `cohort_type`, `exported_at`, `source_system`, canonical `checksum_sha256`, exact `learning_event_count`, `development_event_count`, `inclusion_audit` (included/excluded counts by consent & cohort), `ethics_and_privacy_notice`, and `pseudonymization_limitations`.
-2. **`learning_events` (`ResearchLearningEvent`)**: `event_id`, `participant_id` (`p_...`), `cohort_type`, `study_condition`, `event_phase` (`pre_test | practice | post_test | delayed_retention | lesson_quiz`), `lesson_id`, `concept_id`, `task_id`, `difficulty` (1..4), `attempt_number`, `correct`, `score`, `hints_used`, `time_taken_seconds`, `submission_type`, `mastery_before`, `mastery_after`, `misconception_category`, `diagnosis_status`, and ISO-8601 `timestamp`.
-3. **`development_events` (`ResearchDevelopmentEvent`)**: `event_id`, `participant_id`, `cohort_type`, `event_type` (`diagnosis | repair | optimization | explain | challenge_generation | simulation | sandbox_execution`), `task_id`, `circuit_id`, `ai_diagnosis_category`, `diagnosis_ground_truth`, `diagnosis_correct`, `repair_strategy`, `repair_status`, `circuit_equivalent`, `task_correct`, `verified`, `repair_iterations`, `gate_count_before/after`, `depth_before/after`, `cnot_count_before/after`, `state_fidelity`, `measurement_tvd`, `execution_outcome`, `runtime_ms`, and `timestamp`.
+2. **`learning_events` (`ResearchLearningEvent`)**: `event_id` (reissued per export), `participant_id` (`p_...`), `cohort_type`, `study_condition`, `event_phase` (`pre_test | practice | post_test | delayed_retention | lesson_quiz`), `lesson_id`, `concept_id`, `task_id`, `difficulty` (1..4), `attempt_number`, `correct`, `score`, `hints_used`, `time_taken_seconds`, `submission_type`, `mastery_before`, `mastery_after`, `misconception_category`, `diagnosis_status`, and ISO-8601 `timestamp` at UTC day precision.
+3. **`development_events` (`ResearchDevelopmentEvent`)**: `event_id` (reissued per export), `participant_id`, `cohort_type`, `event_type` (`diagnosis | repair | optimization | explain | challenge_generation | simulation | sandbox_execution`), `task_id`, `circuit_id`, `ai_diagnosis_category`, `diagnosis_ground_truth`, `diagnosis_correct`, `repair_strategy`, `repair_status`, `circuit_equivalent`, `task_correct`, `verified`, `repair_iterations`, `gate_count_before/after`, `depth_before/after`, `cnot_count_before/after`, `state_fidelity`, `measurement_tvd`, `execution_outcome`, `runtime_ms`, and day-precision `timestamp`.
 
 ### Export / Validate / Import Commands
 

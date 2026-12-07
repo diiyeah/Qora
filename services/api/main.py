@@ -124,6 +124,14 @@ def list_backends() -> dict[str, Any]:
         backends.append(result)
     return {"backends": backends}
 
+
+@router.get("/tutor/status", tags=["tutor"])
+def tutor_provider_status() -> dict[str, str | bool | None]:
+    """Report whether an optional external tutor provider is configured."""
+    from services.api.tutor.provider import get_llm_provider_status
+
+    return get_llm_provider_status()
+
 @app.exception_handler(HTTPException)
 async def http_error_handler(request: Request, exc: HTTPException) -> JSONResponse:
     error = ErrorInfo(type="syntax", message=exc.detail)

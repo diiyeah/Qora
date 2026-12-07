@@ -493,6 +493,13 @@ export interface TutorAskResponse {
   suggested_next_steps: string[];
 }
 
+export interface TutorProviderStatus {
+  external_llm_configured: boolean;
+  configured_model: string | null;
+  default_provider: string;
+  message: string;
+}
+
 export interface AlgorithmDemoSpec {
   algorithm_id: string;
   name: string;
@@ -822,6 +829,8 @@ export const AdaptiveAPI = {
       method: 'POST',
       body: JSON.stringify({ learner_id: learnerId ?? null }),
     }),
+
+  getTutorProviderStatus: () => requestJson<TutorProviderStatus>('/tutor/status'),
 
   explainCircuit: (payload: {
     circuit?: CircuitSchema;

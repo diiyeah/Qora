@@ -44,8 +44,9 @@ ETHICS_AND_PRIVACY_NOTICE = (
 PSEUDONYMIZATION_LIMITATIONS_NOTE = (
     "Participants are identified by salted HMAC-SHA256 pseudonymous IDs (p_...) stripped of names, "
     "emails, usernames, passwords, tokens, and free-text prompts. Pseudonymization is NOT full "
-    "anonymization: rare behavioral trajectories or fine timestamps could enable re-identification if "
-    "paired with external course rosters, so exported files remain access-controlled."
+    "anonymization: event timestamps are reduced to UTC calendar-day precision and event IDs are "
+    "reissued for each export, but rare behavioral trajectories and stable participant IDs could still "
+    "enable re-identification or cross-dataset linkage. Exported files remain access-controlled."
 )
 
 FORBIDDEN_PII_AND_SECRET_KEYS = frozenset(
@@ -71,6 +72,17 @@ FORBIDDEN_PII_AND_SECRET_KEYS = frozenset(
         "prompt_summary",
         "question",
         "code",
+        "school_id",
+        "student_id",
+        "student_number",
+        "class_id",
+        "classroom",
+        "date_of_birth",
+        "birth_date",
+        "phone",
+        "address",
+        "ip_address",
+        "device_id",
     }
 )
 
@@ -146,6 +158,11 @@ def _is_valid_iso8601(ts: str) -> bool:
         return False
 
 
+def _export_day_timestamp(ts: str) -> str:
+    """Remove time-of-day detail while preserving event ordering across UTC dates."""
+    return parse_iso_timestamp(ts).date().isoformat() + "T00:00:00Z"
+
+
 def export_research_dataset(
     storage: LearnerStorage,
     request: ResearchExportRequest,
@@ -199,7 +216,7 @@ def export_research_dataset(
             mis_cat = att.misconceptions[0].misconception_code if att.misconceptions else None
             learning_events.append(
                 ResearchLearningEvent(
-                    event_id=att.attempt_id,
+                    event_id=f"le_{uuid.uuid4().hex}",
                     participant_id=gov.pseudonym_id,
                     cohort_type=gov.cohort_type,
                     study_condition=gov.study_condition,
@@ -218,7 +235,7 @@ def export_research_dataset(
                     mastery_after=att.mastery_after.get(att.primary_concept_id),
                     misconception_category=mis_cat,
                     diagnosis_status=att.diagnosis_status,
-                    timestamp=att.submitted_at,
+                    timestamp=_export_day_timestamp(att.submitted_at),
                 )
             )
 
@@ -233,7 +250,7 @@ def export_research_dataset(
                 )
                 learning_events.append(
                     ResearchLearningEvent(
-                        event_id=f"lq_{gov.pseudonym_id}_{lesson_id}",
+                        event_id=f"lq_{uuid.uuid4().hex}",
                         participant_id=gov.pseudonym_id,
                         cohort_type=gov.cohort_type,
                         study_condition=gov.study_condition,
@@ -252,7 +269,7 @@ def export_research_dataset(
                         mastery_after=None,
                         misconception_category=None,
                         diagnosis_status="passed" if prog.quiz_score >= 0.7 else "insufficient_evidence",
-                        timestamp=prog.updated_at or utc_now_iso(),
+                        timestamp=_export_day_timestamp(prog.updated_at or utc_now_iso()),
                     )
                 )
 
@@ -278,7 +295,7 @@ def export_research_dataset(
         ver_raw = row.get("verified")
         dev_events.append(
             ResearchDevelopmentEvent(
-                event_id=str(row["event_id"]),
+                event_id=f"de_{uuid.uuid4().hex}",
                 participant_id=pid,
                 cohort_type=cohort,
                 event_type=cast(DevelopmentEventType, str(row["event_type"])),
@@ -303,7 +320,7 @@ def export_research_dataset(
                 measurement_tvd=cast(float | None, row.get("measurement_tvd")),
                 execution_outcome=cast(Any, str(row.get("execution_outcome") or "success")),
                 runtime_ms=cast(float | None, row.get("runtime_ms")),
-                timestamp=str(row["created_at"]),
+                timestamp=_export_day_timestamp(str(row["created_at"])),
             )
         )
 

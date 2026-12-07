@@ -90,8 +90,8 @@ class OpenAICompatibleProvider:
 
 def get_llm_provider(*, use_llm: bool = False) -> LLMProvider:
     if use_llm:
-        api_key = os.environ.get("QORA_LLM_API_KEY")
-        endpoint = os.environ.get("QORA_LLM_ENDPOINT")
+        api_key = os.environ.get("QORA_LLM_API_KEY", "").strip()
+        endpoint = os.environ.get("QORA_LLM_ENDPOINT", "").strip()
         if api_key and endpoint:
             return OpenAICompatibleProvider(
                 api_key=api_key,
@@ -99,3 +99,21 @@ def get_llm_provider(*, use_llm: bool = False) -> LLMProvider:
                 model=os.environ.get("QORA_LLM_MODEL", "gpt-4o-mini"),
             )
     return DeterministicProvider()
+
+
+def get_llm_provider_status() -> dict[str, str | bool | None]:
+    """Report configuration readiness without exposing credentials or the endpoint URL."""
+    configured = bool(
+        os.environ.get("QORA_LLM_API_KEY", "").strip()
+        and os.environ.get("QORA_LLM_ENDPOINT", "").strip()
+    )
+    return {
+        "external_llm_configured": configured,
+        "configured_model": os.environ.get("QORA_LLM_MODEL", "gpt-4o-mini") if configured else None,
+        "default_provider": "deterministic",
+        "message": (
+            "An external provider is configured for opt-in requests; network or provider failures still use the deterministic fallback."
+            if configured
+            else "No external provider is configured. Tutor responses use the deterministic provider."
+        ),
+    }
