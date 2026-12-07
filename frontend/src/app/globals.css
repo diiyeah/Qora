@@ -6,8 +6,19 @@
 
 @layer base {
   :root {
-    --background: #0B0F14;
-    --foreground: #E6EDF3;
+    --background: #f7f7f2;
+    --surface: #ffffff;
+    --line: #e5e4eb;
+    --violet: #7151b5;
+    --mint: #b5ebd6;
+    --peach: #ffd1b5;
+    --rose: #efb6db;
+    --radius-card: 24px;
+    --space-panel: 20px;
+    --glow: 0 12px 48px #49455d08;
+    --motion-duration: 360ms;
+    --motion-ease: cubic-bezier(.2,.8,.2,1);
+    --foreground: #303342;
   }
   
   body {
@@ -27,4 +38,107 @@
   .btn-secondary {
     @apply bg-borders text-textMain hover:bg-opacity-80 px-4 py-2 rounded font-medium transition-colors;
   }
+}
+
+/* Shared quantum classroom theme. */
+body { background: radial-gradient(ellipse at 70% 0%, #e9e5f340, transparent 55%), var(--background); }
+h1,h2,h3 { font-family: 'Trebuchet MS', 'Inter', sans-serif; letter-spacing: -.035em; }
+button,a,select,input,textarea { transition: background-color 180ms, box-shadow 180ms, border-color 180ms; }
+button:active { filter: brightness(.9); }
+button:disabled { opacity: .45; }
+:focus-visible { outline: 2px solid #7151b5; outline-offset: 3px; }
+button:not(.monaco-editor button),select,textarea { border-radius: 12px; }
+.btn-primary { background: linear-gradient(120deg,#7956b6,#8b66c2); border-radius: 999px; box-shadow: 0 4px 20px #9659ed30; }
+.btn-secondary { border: 1px solid var(--line); border-radius: 999px; }
+* { scrollbar-width: thin; scrollbar-color: #c9c5d4 #f7f7f2; }
+.qora-lab { background: transparent; padding: 12px; gap: 12px; }
+.qora-header { min-height: 72px; height: auto; padding: 16px 22px; border: 1px solid var(--line); border-radius: var(--radius-card); gap: 16px; flex-wrap: wrap; }
+.qora-header a { padding: 9px 15px; border-radius: 99px; }
+.qora-header a:hover { background: #b5ebd620; color: #297b62; }
+.qora-columns { gap: 12px; }
+.qora-files { width: 185px; border: 1px solid var(--line); border-radius: var(--radius-card); overflow: hidden; }
+.qora-workbench { border: 1px solid var(--line); border-radius: var(--radius-card); }
+.qora-copilot { width: 350px; border: 1px solid #e5e4eb; border-radius: var(--radius-card); box-shadow: var(--glow); }
+.qora-copilot > div:first-child { color: #8d4771; min-height: 52px; }
+.qora-editor-tabs { min-height: 58px; }
+.qora-editor-tabs button { border: 0; padding: 9px 17px; }
+.qora-editor-tabs .text-primary { background: #7151b523; color: var(--violet); }
+.qora-editing { padding: 16px; }
+.gate-palette { background: #f6f3fc; border-color: var(--line); border-radius: 20px; overflow: hidden; }
+.gate-palette [draggable] { background: #cbb8f1; color: #29183f; border-color: #dfd0fa; border-radius: 12px; min-height: 44px; font-weight: 700; }
+.gate-palette [data-family=rotation] { background: #ffd1b5; border-color: #ffe5d4; }
+.gate-palette [data-family=multi] { background: #b5ebd6; border-color: #d4ffec; }
+.gate-palette [data-family=measurement] { background: #efb6db; border-color: #ffd2ef; }
+.gate-palette [draggable]:hover { box-shadow: 0 0 16px #cbb8f155; filter: brightness(1.08); }
+.quantum-reveal { position: relative; animation: quantum-enter var(--motion-duration) var(--motion-ease); }
+@keyframes quantum-enter { from { opacity: .35; transform: translateY(8px); box-shadow: inset 0 35px 55px -45px #d1a5ff; } to { opacity: 1; transform: translateY(0); box-shadow: inset 0 0 0 transparent; } }
+@media(max-width:1150px) { .qora-files { width:145px; } .qora-copilot { width:310px; } .qora-header { padding:12px; } }
+@media(max-width:900px) { .qora-lab { height:auto; min-height:100vh; overflow:visible; } .qora-columns { flex-wrap:wrap; overflow:visible; } .qora-files { width:100%; } .qora-workbench { flex-basis:100%; overflow:visible; } .qora-copilot { width:100%; min-height:550px; } }
+@media(max-width:600px) { .qora-header > div { flex-wrap:wrap; gap:10px; } .qora-editing { padding:8px; } .qora-editing > div > .w-48 { width:105px; } .gate-palette .p-4 { padding:8px; } }
+@media(prefers-reduced-motion:reduce) { .quantum-reveal { animation:quantum-fade 120ms linear; } * { scroll-behavior:auto!important; transition:none!important; } @keyframes quantum-fade { from { opacity:.7; } to { opacity:1; } } }
+
+.qora-files { background: #f0f4ed; }
+.qora-header { box-shadow: 0 5px 24px #45405e05; }
+.qora-copilot > div:first-child { background: #f8f1f6; }
+.qora-workbench { background: white; }
+.gate-palette > div:first-child { background: transparent; }
+.qora-editor-tabs { background: #fff; }
+/* Semantic surfaces also update in an already-running development session. */
+@layer utilities {
+  .bg-background { background-color: var(--background); }
+  .bg-panels { background-color: var(--surface); }
+  .bg-borders { background-color: #eeecf3; }
+  .border-borders { border-color: var(--line); }
+  .text-textMain { color: var(--foreground); }
+  .text-muted { color: #6f7280; }
+  .text-primary { color: #7151b5; }
+  .bg-primary { background-color: #7956b6; }
+  .text-success { color: #26815e; }
+}
+.qora-lab .bg-background\/50 { background-color: #fafaf7; }
+.qora-lab .bg-success\/20 { background-color: #e4f3eb; }
+.qora-lab .bg-error\/20 { background-color: #fbe8e8; }
+.copilot-feature-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 14px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.copilot-feature-nav button {
+  min-height: 46px;
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 14px;
+  border: 1px solid var(--line);
+  background: #faf9fc;
+  white-space: nowrap;
+}
+.copilot-feature-nav button[aria-pressed="true"] {
+  background: #ece5f7;
+  border-color: #b8a2d9;
+  color: #624398;
+}
+.copilot-feature-nav button:last-child { grid-column: 1 / -1; }
+.rotation-settings {
+  position: sticky;
+  left: 0;
+  top: 0;
+  z-index: 10;
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  background: #fff6ed;
+  border-bottom: 1px solid #edcfb2;
+  font-size: 13px;
+}
+.rotation-settings input {
+  min-width: 0;
+  width: 100%;
+  background: white;
+  border: 1px solid #c8baa9;
+  padding: 10px;
+  border-radius: 10px;
+  color: #303342;
 }

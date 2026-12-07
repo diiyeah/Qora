@@ -3,7 +3,7 @@ import localFont from "next/font/local";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Quantum Lab",
+  title: "QORA",
   description: "Interactive Quantum Learning Platform",
 };
 
@@ -14,7 +14,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className="antialiased dark">
+      <body className="antialiased">
         {children}
       </body>
     </html>

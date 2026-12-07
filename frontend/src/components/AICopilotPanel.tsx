@@ -1,4 +1,5 @@
 "use client";
+import { QuantumReveal } from './QuantumReveal';
 
 import React, { useState } from 'react';
 import { CircuitSchema, QuantumAPI } from '@/lib/apiClient';
@@ -184,9 +185,10 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
   return (
     <div className="flex flex-col h-full bg-panels text-textMain">
       {/* Sub-tab Navigation */}
-      <div className="flex border-b border-borders text-[11px] font-medium">
+      <div className="copilot-feature-nav" aria-label="Copilot features">
         <button
           onClick={() => setActiveTab('generate')}
+          aria-pressed={activeTab === 'generate'}
           className={`flex-1 py-2 text-center transition-colors ${
             activeTab === 'generate'
               ? 'border-b-2 border-primary text-primary font-bold bg-background/40'
@@ -197,6 +199,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
         </button>
         <button
           onClick={() => setActiveTab('chat')}
+          aria-pressed={activeTab === 'chat'}
           className={`flex-1 py-2 text-center transition-colors ${
             activeTab === 'chat'
               ? 'border-b-2 border-primary text-primary font-bold bg-background/40'
@@ -207,6 +210,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
         </button>
         <button
           onClick={() => setActiveTab('diagnose')}
+          aria-pressed={activeTab === 'diagnose'}
           className={`flex-1 py-2 text-center transition-colors ${
             activeTab === 'diagnose'
               ? 'border-b-2 border-primary text-primary font-bold bg-background/40'
@@ -222,6 +226,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
               handleProposeRepair(1);
             }
           }}
+          aria-pressed={activeTab === 'repair'}
           className={`flex-1 py-2 text-center transition-colors ${
             activeTab === 'repair'
               ? 'border-b-2 border-primary text-primary font-bold bg-background/40'
@@ -237,6 +242,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
               handleOptimize();
             }
           }}
+          aria-pressed={activeTab === 'optimize'}
           className={`flex-1 py-2 text-center transition-colors ${
             activeTab === 'optimize'
               ? 'border-b-2 border-primary text-primary font-bold bg-background/40'
@@ -248,7 +254,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
       </div>
 
       {/* Main Content Area */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+      <QuantumReveal key={activeTab} className="flex-1 overflow-y-auto p-3 space-y-3">
         {/* TAB 1: NL GENERATOR */}
         {activeTab === 'generate' && (
           <div className="space-y-3">
@@ -777,7 +783,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
             )}
           </div>
         )}
-      </div>
+      </QuantumReveal>
     </div>
   );
 };

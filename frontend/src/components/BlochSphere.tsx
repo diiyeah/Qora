@@ -26,8 +26,8 @@ export function BlochSphere({ qubitId, theta, phi, r }: BlochSphereProps) {
   const cy = 60 - z * radius + (x * 0.3 + y * 0.3) * radius;
 
   return (
-    <div className="flex flex-col items-center p-2 bg-gray-900 border border-gray-700 rounded-lg">
-      <div className="text-sm font-semibold text-gray-300 mb-2">Qubit {qubitId}</div>
+    <div className="flex flex-col items-center p-2 bg-white border border-slate-200 rounded-lg">
+      <div className="text-sm font-semibold text-slate-700 mb-2">Qubit {qubitId}</div>
       <svg width="120" height="120" className="overflow-visible">
         {/* Sphere wireframe */}
         <circle cx="60" cy="60" r={radius} fill="rgba(30, 58, 138, 0.2)" stroke="#4B5563" strokeWidth="1" />

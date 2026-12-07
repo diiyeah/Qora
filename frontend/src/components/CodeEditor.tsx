@@ -55,11 +55,11 @@ export function CodeEditor({ code, onChange, onRun, isLoading, errorLine, errorM
     <div className="flex flex-col h-full">
       <div className="flex justify-between items-center mb-2">
         <div className="flex gap-2 items-center">
-          <span className="text-sm text-gray-400">main.py</span>
+          <span className="text-sm text-slate-500">main.py</span>
           <select 
             value={framework} 
             onChange={handleFrameworkChange}
-            className="ml-4 bg-gray-800 text-sm text-gray-200 border border-gray-700 rounded px-2 py-1"
+            className="ml-4 bg-slate-50 text-sm text-slate-700 border border-slate-200 rounded px-2 py-1"
           >
             <option value="qiskit">Qiskit</option>
             <option value="pennylane">PennyLane</option>
@@ -74,11 +74,11 @@ export function CodeEditor({ code, onChange, onRun, isLoading, errorLine, errorM
           {isLoading ? 'Running...' : 'Run Code'}
         </button>
       </div>
-      <div className="flex-1 border border-gray-700 rounded overflow-hidden">
+      <div className="flex-1 border border-slate-200 rounded overflow-hidden">
         <Editor
           height="100%"
           defaultLanguage="python"
-          theme="vs-dark"
+          theme="light"
           value={code}
           onChange={onChange}
           onMount={handleEditorDidMount}
