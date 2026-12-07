@@ -281,6 +281,9 @@ export function QuantumVisualLab({ initialExperimentId, compact = false }: Quant
               Interactive Quantum Visualizations (AerSimulator)
             </h3>
             <p className="text-xs text-muted">{currentMeta.description}</p>
+            <p className="text-[10px] text-muted mt-1" role="note">
+              Educational output from the local Aer simulator, not a quantum device. Bloch vectors show ideal circuit states; configured noise affects sampled counts.
+            </p>
           </div>
           {loading && <span className="text-xs text-primary">Simulating...</span>}
         </div>

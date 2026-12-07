@@ -271,9 +271,12 @@ Run real-browser Chromium Playwright tests against live `next start` + FastAPI `
 npm --prefix frontend run test:e2e
 ```
 
-Covered end-to-end workflows (`frontend/tests/e2e/workspace.spec.ts`, `frontend/tests/e2e/learning-and-auth.spec.ts`):
+Covered end-to-end workflows (`frontend/tests/e2e/workspace.spec.ts`, `frontend/tests/e2e/learning-and-auth.spec.ts`, `frontend/tests/e2e/visual-lab-and-algorithms.spec.ts`):
 - **Development Lab (`/development`)**: task starter loading, Gate Palette & drag-and-drop placement, Undo/Redo & `Ctrl+Z`, Monaco Qiskit editing & sandbox sync, Aer metrics/counts/probabilities/statevector simulation, `Noise: ON (1%)` + Hellinger fidelity, backend comparison (`qbraid_local` + graceful unavailability for `pennylane_default.qubit`), OpenQASM 2.0 download/preview, Saved Workspaces persistence/reload, and `Verify & Repair` (preview, `Reject` preservation, `Apply Verified Repair` + simulation, disabled `Apply` on unverified GHZ starter).
 - **Adaptive Learning & Auth (`/learning`, `/auth/signup`, `/auth/login`)**: `demo-learner` structured lesson quiz completion & reload persistence, unauthorized `instructor` invite rejection (`403`), real signup/sign-out/login (`Authorization` header forwarding through Next.js API proxies), 3-level progressive hints + gated solution reveal, AST `sandbox_violation` (`422`) rejection, passing code submission persistence, and `401`/`403` learner ownership checks with API cleanup.
+- **Simulator-backed Visuals & Algorithms (`/learning`)**: runs all nine interactive visual experiments and all eight algorithm examples against live API simulation routes; checks Bloch coordinates for a known superposition and Bell-state reduced purity; verifies the UI labels these as educational Aer simulations rather than hardware results.
+
+The Playwright project currently runs Chromium only. These E2E checks cover the listed flows against the local Aer simulator; they do not cover every UI state, browser, optional backend SDK, production deployment, or physical quantum hardware.
 
 Optional dependency notes:
 - `eslint` / `.eslintrc` are not installed in `frontend/`, so `npm --prefix frontend run lint` is interactive/unconfigured rather than enforced here (`npm run build` validates strict TypeScript types across all app routes and components).

@@ -101,6 +101,9 @@ export function AlgorithmPlayground({
 
   return (
     <div className="space-y-4">
+      <div className="p-2.5 rounded bg-background border border-primary/30 text-[11px] text-muted" role="note">
+        Educational demonstrations run on local Qiskit Aer. They do not submit jobs to quantum hardware; see each algorithm's scope note for toy or reduced examples.
+      </div>
       {/* Search + Difficulty Filters */}
       <div className="bg-panels border border-borders rounded-lg p-4 flex flex-wrap gap-3 items-center justify-between">
         <div className="flex-1 min-w-[220px]">
@@ -138,6 +141,7 @@ export function AlgorithmPlayground({
               <button
                 key={alg.algorithm_id}
                 type="button"
+                data-testid="algorithm-catalog-card"
                 onClick={() => setSelectedId(alg.algorithm_id)}
                 className={`w-full text-left p-3 rounded-lg border transition-colors ${
                   active

@@ -71,6 +71,9 @@ export function ResultsPanel({ circuitSchema, results, isLoading, error }: Resul
               />
             ))}
           </div>
+          <p className="text-[10px] text-gray-500" role="note">
+            Bloch vectors are ideal statevector reductions from the simulator. Noise changes sampled counts, not these vectors.
+          </p>
           
           <div className="flex items-center gap-4 mt-2 bg-gray-900 p-3 rounded-lg border border-gray-700">
             <span className="text-sm text-gray-400">Step {evolutionStep}</span>
