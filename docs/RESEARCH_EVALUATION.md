@@ -2,6 +2,12 @@
 
 ## 1. Ethics Approval & Synthetic-vs-Human Data Policy
 
+### Current Evidence Status
+
+The repository currently contains **no external classroom dataset and no human-participant evaluation results**. Reported percentages and learning gains from `synthetic_benchmark` or `benchmark_datasets` runs measure behavior on generated cases only. They do not establish that QORA improves learning or tutoring outcomes in a classroom. A report must retain its cohort provenance, and synthetic results must never be presented as human evidence.
+
+Before making a classroom-effectiveness claim, use the readiness checklist in [CLASSROOM_PILOT_READINESS.md](CLASSROOM_PILOT_READINESS.md), collect an approved and consented dataset, then evaluate it as `live_consented` or `imported_dataset`. Until then, describe results as software or synthetic-benchmark validation.
+
 - **Institutional Ethics Requirement**: Collecting or analyzing human-subject educational or developer data in QORA requires prior institutional ethics board (IRB/REC) review, approval, and informed participant consent under the approved study protocol.
 - **No Unconsented Enrollment**: New accounts and pre-existing learners default to `consent_status='not_requested'`, `evaluation_participation=False`, and `cohort_type='developer_test'`. QORA never silently enrolls existing learners into research cohorts.
 - **No Synthetic/Real Substitution**: Synthetic benchmark outputs (`cohort_type='synthetic'`) and software-testing traces (`cohort_type='developer_test'`) are strictly separated from `pilot` and `human_participant` datasets. Datasets mixing cohorts are rejected on import unless `allow_mixed_cohorts=True` is requested explicitly for internal validation audits.

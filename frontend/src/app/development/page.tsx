@@ -433,7 +433,11 @@ export default function DevelopmentMode() {
             onChange={e => setSelectedBackend(e.target.value)}
             className="bg-background text-xs border border-borders rounded px-2 py-1 outline-none focus:border-primary"
           >
-            {backends.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+            {backends.map(b => (
+              <option key={b.id} value={b.id} disabled={!b.available}>
+                {b.name}{b.available ? '' : ' (not installed)'}
+              </option>
+            ))}
           </select>
 
           <select
@@ -448,7 +452,7 @@ export default function DevelopmentMode() {
           >
             <option value="">Compare: None</option>
             {backends
-              .filter((b) => b.id !== selectedBackend)
+              .filter((b) => b.available && b.id !== selectedBackend)
               .map((b) => (
                 <option key={b.id} value={b.id}>
                   vs {b.name}

@@ -1,0 +1,40 @@
+{
+  "dataset_name": "QORA Synthetic Fault-Injected Quantum Circuits",
+  "dataset_version": "1.0.0",
+  "schema_version": "qora.research.dataset.v1",
+  "record_count": 200,
+  "generation_date": "2026-12-07T13:38:21Z",
+  "provenance": "synthetic_fault_injection_v1",
+  "data_category": "synthetic_benchmark",
+  "is_synthetic": true,
+  "generation_methodology": "Programmatic fault injection from verified circuits across 8 fault categories (25 cases each = 200). Every mutation executed alongside original and corrected circuits on AerSimulator/Operator; equivalent mutations rejected.",
+  "validation_methodology": "Re-verifies non-equivalence or measurement-layout behavioral change for every fault case, inherits split_group_id & partition strictly from source circuit to prevent leakage.",
+  "licensing": "MIT",
+  "simulator_verification_status": "200/200 behavioral faults verified divergent on Qiskit Operator/Statevector/AerSimulator",
+  "simulator_config": {
+    "backend": "qiskit_aer.AerSimulator+Statevector",
+    "shots": 1024,
+    "seed_base": 202606,
+    "max_tvd": 0.08,
+    "min_state_fidelity": 0.999
+  },
+  "intended_research_use": "Evaluation of circuit-grounded AI diagnosis (Experiment 1) and execution-guided repair (Experiment 2).",
+  "limitations": [
+    "Injected synthetic structural faults represent modeled error families rather than unscripted student syntax mistakes.",
+    "Does not reflect human learning distributions."
+  ],
+  "reproducibility": {
+    "seed": 202606,
+    "generator": "scripts/generate_research_datasets.py",
+    "validator": "scripts/validate_research_datasets.py",
+    "deterministic": true
+  },
+  "split_methodology": "Inherits split_group_id and train/validation/test partition strictly from source circuit lineage.",
+  "split_counts": {
+    "train": 111,
+    "validation": 40,
+    "test": 49
+  },
+  "unique_split_groups": 91,
+  "checksum_sha256": "456a12ffa73e40b1c8d90a834eea9c7c9d0e816f0f194f86e4a22ac4fda13c18"
+}

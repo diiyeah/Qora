@@ -1,0 +1,85 @@
+{
+  "schema_version": "qora.research.dataset.v1",
+  "dataset_version": "1.0.0",
+  "generated_at": "2026-12-07T13:38:21Z",
+  "seed": 202606,
+  "total_records": 600,
+  "is_synthetic": true,
+  "datasets": [
+    {
+      "dataset_key": "quantum_circuits",
+      "records_file": "datasets/quantum_circuits/circuits.jsonl",
+      "metadata_file": "datasets/quantum_circuits/metadata.json",
+      "record_count": 100,
+      "split_counts": {
+        "train": 59,
+        "validation": 21,
+        "test": 20
+      },
+      "unique_split_groups": 100,
+      "checksum_sha256": "87cec61ae91f62ca5584e1f33d22ec05a8ca938f9a4d7d85b6345d545f829ce7",
+      "is_synthetic": true,
+      "provenance": "synthetic_qora_aer_v1"
+    },
+    {
+      "dataset_key": "circuit_errors",
+      "records_file": "datasets/circuit_errors/fault_cases.jsonl",
+      "metadata_file": "datasets/circuit_errors/metadata.json",
+      "record_count": 200,
+      "split_counts": {
+        "train": 111,
+        "validation": 40,
+        "test": 49
+      },
+      "unique_split_groups": 91,
+      "checksum_sha256": "456a12ffa73e40b1c8d90a834eea9c7c9d0e816f0f194f86e4a22ac4fda13c18",
+      "is_synthetic": true,
+      "provenance": "synthetic_fault_injection_v1"
+    },
+    {
+      "dataset_key": "optimization",
+      "records_file": "datasets/optimization/benchmark_cases.jsonl",
+      "metadata_file": "datasets/optimization/metadata.json",
+      "record_count": 100,
+      "split_counts": {
+        "train": 60,
+        "validation": 20,
+        "test": 20
+      },
+      "unique_split_groups": 50,
+      "checksum_sha256": "f0f5c37534a3e95394142aebdf49bc78fb9905a2a41a2281cf494fba8d386def",
+      "is_synthetic": true,
+      "provenance": "synthetic_optimization_benchmark_v1"
+    },
+    {
+      "dataset_key": "misconceptions",
+      "records_file": "datasets/misconceptions/labeled_cases.jsonl",
+      "metadata_file": "datasets/misconceptions/metadata.json",
+      "record_count": 100,
+      "split_counts": {
+        "train": 59,
+        "validation": 22,
+        "test": 19
+      },
+      "unique_split_groups": 32,
+      "checksum_sha256": "bc0a6667adaa61fc666ecee83050f4b2e1e96cb24e4b8d82592832291908541b",
+      "is_synthetic": true,
+      "provenance": "synthetic_authored_misconception_v1"
+    },
+    {
+      "dataset_key": "learning_assessments",
+      "records_file": "datasets/learning_assessments/questions.jsonl",
+      "metadata_file": "datasets/learning_assessments/metadata.json",
+      "record_count": 100,
+      "split_counts": {
+        "train": 60,
+        "validation": 20,
+        "test": 20
+      },
+      "unique_split_groups": 100,
+      "checksum_sha256": "5130ca61047ab5524e9124c16d9efa243fd3ecdfdea021c6a1ef6a7321358ad4",
+      "is_synthetic": true,
+      "provenance": "synthetic_original_assessment_bank_v1"
+    }
+  ]
+}

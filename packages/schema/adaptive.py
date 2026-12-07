@@ -1158,7 +1158,7 @@ class Experiment4AdaptiveLearningReport(ContractModel):
 
 class ResearchExperimentsRequest(ContractModel):
     dataset_id: str | None = None
-    source: Literal["synthetic_benchmark", "imported_dataset", "live_consented"] = "synthetic_benchmark"
+    source: Literal["synthetic_benchmark", "benchmark_datasets", "imported_dataset", "live_consented"] = "synthetic_benchmark"
     cohort_types: list[CohortType] = Field(default_factory=_default_human_cohort_list)
     seed: Annotated[int, Field(ge=0, le=2**32 - 1, strict=True)] = 42
 

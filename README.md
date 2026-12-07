@@ -1,6 +1,6 @@
 # Qora
 
-Backend for the **AI-Powered Quantum Computing Development, Optimization and Adaptive Learning Platform**. This repository currently implements **Phase 1, Week 1** for Member A: the Python contracts, FastAPI foundation, and an Aer simulation smoke test. Member B owns `apps/web`; no frontend changes are included.
+Backend and Next.js frontend for the **AI-Powered Quantum Computing Development, Optimization and Adaptive Learning Platform**. The repository now includes circuit simulation, conversion, analysis, sandboxed execution, adaptive learning, and research tooling.
 
 ## Week 1 milestone
 
@@ -66,12 +66,13 @@ The container uses Python 3.13, installs locked runtime dependencies, runs as a 
 
 ## Week 1 API reference
 
-`/v1` is the documented API version. `/health` and `/simulate` are aliases for compatibility with the project endpoint list. Both aliases behave identically to their `/v1` counterparts.
+`/v1` is the documented API version. `/health` and `/simulate` are aliases for compatibility with the project endpoint list. Both aliases behave identically to their `/v1` counterparts. `/v1/simulate` accepts an optional `circuit`: when omitted it preserves the Bell demo contract; when supplied it runs that circuit through the general simulator. `/v1/simulate/circuit` remains available for clients that prefer the explicit route.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/v1/health` | API liveness; does not probe simulator readiness |
-| POST | `/v1/simulate` | Shot counts for the fixed two-qubit Bell circuit |
+| POST | `/v1/simulate` | Bell demo by default, or arbitrary validated circuit when `circuit` is supplied |
+| POST | `/v1/simulate/circuit` | Arbitrary validated circuit simulation (explicit route) |
 
 Health response:
 
@@ -79,13 +80,32 @@ Health response:
 {"status": "ok", "version": "0.1.0"}
 ```
 
-Simulation request:
+Bell demo request (backward-compatible default):
 
 ```json
 {"backend": "aer", "shots": 1024, "seed": 17}
 ```
 
-`backend` defaults to `"aer"` and is the only available backend. `shots` defaults to 1024 and must be an integer from 1 to 100000. `seed` defaults to `null`; an integer from 0 to 4294967295 makes sampling reproducible within the same dependency environment. Unknown fields, including `circuit` and `noise`, are rejected until their planned implementation.
+For an arbitrary circuit, include the shared `Circuit` contract in `circuit`:
+
+```json
+{
+  "circuit": {
+    "num_qubits": 1,
+    "num_clbits": 1,
+    "gates": [{"name": "x", "qubits": [0], "params": [], "layer": 0}],
+    "measurements": [{"qubit": 0, "clbit": 0}],
+    "metadata": {"framework": "qiskit", "task_id": null}
+  },
+  "backend": "aer",
+  "shots": 1024,
+  "seed": 17
+}
+```
+
+`backend` defaults to `aer`; available adapters depend on installed optional dependencies. `shots` defaults to 1024 and must be an integer from 1 to 100000. `seed` defaults to `null`; an integer from 0 to 4294967295 makes sampling reproducible within the same dependency environment. The circuit contract currently supports 16 gate types and final measurements after all gates; mid-circuit measurements and conditional operations are not represented.
+
+`GET /v1/backends` reports runtime availability. Aer is included by default. To enable the optional adapters, install `cirq` or `pennylane` in the same Python environment as the API (`python -m pip install cirq` or `python -m pip install pennylane`). Unavailable adapters include an install command in the response and are disabled in the development lab. `qbraid_local` currently means local Aer fallback only; it does not submit jobs to qBraid cloud.
 
 The circuit applies `h` to qubit 0, then `cx` from qubit 0 to qubit 1, and measures both qubits into their matching classical bits. Example response (counts are illustrative):
 
@@ -171,7 +191,7 @@ except PlatformError as error:
     print(error.error.model_dump())
 ```
 
-The engine has no FastAPI dependency in its simulation implementation. The full circuit entry point and multi-backend interface will be added in their planned weeks.
+The engine has no FastAPI dependency in its simulation implementation. `simulate_arbitrary_circuit` runs validated circuits through Aer and the configured optional adapters.
 
 ## Validation and CI
 
@@ -214,11 +234,11 @@ Phase 3 delivers persistent learner data, role-based authentication, structured 
 - **Transparent Rule-Based Mastery + BKT Comparator (`services/api/adaptive/mastery.py`, `bkt.py`)**: Computes 0–100% mastery with auditable `MasteryRuleTrace` factors (correctness, difficulty, progressive hint penalties, time-taken modifiers, streak/decay) alongside a modular BKT comparator and adaptive difficulty recommendation (`beginner | intermediate | advanced`).
 - **Deterministic AI Quantum Tutor & Execution-Verified Repair (`services/api/tutor/assistant.py`, `explainer.py`, `repair.py`, `provider.py`)**: Grounded step-by-step circuit explainer (`/v1/tutor/explain-circuit`), circuit/mastery-aware tutor (`/v1/tutor/ask`), and execution-verified circuit repair/simplification engine (`/v1/tutor/repair`) that validates behavioral equivalence or task constraints on `AerSimulator` before returning any repaired circuit or diff, with optional external LLM phrasing and deterministic offline fallback.
 - **Dev Lab Controls & Adapter Parity (`frontend/src/app/development/page.tsx`, `GatePalette.tsx`, `CircuitCanvas.tsx`, `QuantumTutorPanel.tsx`, `cirq_adapter.py`, `pennylane.py`)**: Wired Undo/Redo (buttons + `Ctrl+Z`/`Ctrl+Y`), Aer noise toggle, side-by-side backend comparison with TVD and unavailability isolation, OpenQASM 2.0 export/preview, all 16 schema gates (`h, x, y, z, s, sdg, t, tdg, rx, ry, rz, p, cx, cz, swap, ccx`), persistent SQLite Saved Workspaces drawer with Bearer auth forwarding, and Verified Repair Preview / Apply / Reject (`POST /v1/tutor/repair`). Expanded `CirqAdapter` and `PennyLaneAdapter` to support all 16 contract gates cleanly (with `pennylane_default.qubit` explicitly preserving `supports_noise=False`).
-- **Defense-in-Depth Sandbox (`services/api/sandbox/execute.py`, `docker-compose.yml`)**: Enforces Python AST allowlisting (approved `qiskit`/`math`/`cmath`/`numpy` imports, allowlisted callables, attribute/dunder blocking, pre-execution qubit/operation/exponent checks) inside an isolated `-I` subprocess using per-run `0o700` temp directories, stripped secret environment variables, output caps, process-tree termination on timeout, POSIX `resource.setrlimit` (`RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_FSIZE`, `RLIMIT_NOFILE`) on Linux/Docker, and Compose container caps (`no-new-privileges`, `cap_drop: [ALL]`, `pids_limit`, `mem_limit`, `/tmp` `tmpfs`). *(On Windows dev hosts, POSIX `rlimit`/`killpg` are unavailable natively; isolated `-I`, env stripping, temp dir isolation, `CREATE_NEW_PROCESS_GROUP` + `taskkill`, and circuit bounds apply.)*
+- **Defense-in-Depth Sandbox (`services/api/sandbox/execute.py`, `docker-compose.yml`)**: Enforces Python AST allowlisting (approved `qiskit`/`math`/`cmath`/`numpy` imports, allowlisted callables, attribute/dunder blocking, pre-execution qubit/operation/exponent checks) inside an isolated `-I` subprocess with stripped secret environment variables, output caps, and process-tree termination. Linux adds POSIX CPU, memory, file-size, and file-count limits; Docker adds container caps. Windows now applies CPU-time and memory caps through a Job Object, and fails closed if it cannot assign those limits. This is defense in depth, not a hardened boundary against every attack; prefer the constrained Docker deployment for untrusted code.
 - **Misconception Detection Across 9 Categories + `insufficient_evidence` (`services/api/adaptive/misconceptions.py`)**: Diagnoses recurring conceptual errors via counterfactual circuit tests (including rotation angle confusion, statevector amplitude/order errors, and missing oracle interference) while explicitly returning `insufficient_evidence` instead of false positives when diagnostic evidence is absent.
 - **Interactive Quantum Visual Lab & 8-Algorithm Library (`services/api/adaptive/algorithms.py`, `QuantumVisualLab.tsx`, `AlgorithmPlayground.tsx`)**: Real `AerSimulator`-backed visualizations (Superposition, Measurement, Bloch sphere, Entanglement, Interference, Gate transforms, Decoherence, Grover, QFT) and a searchable 8-algorithm playground (Bell, Teleportation, Deutsch-Jozsa, Grover, QFT, Shor educational toy demo, VQE, QAOA) with step-by-step state scrubbing.
 - **Real Simulator Proxies & Analytics (`frontend/src/app/api/*`, `LearningAnalytics.tsx`, `/v1/instructor/analytics`)**: Wired Next.js API routes directly to FastAPI `/v1/simulate/circuit`, `/v1/sandbox/execute`, `/v1/analyze`, and `/v1/convert`, paired with Recharts learner dashboards and role-gated instructor cohort analytics.
-- **Section 11 Experiments 1–4 (`services/api/adaptive/evaluation.py`, `scripts/evaluate_baseline.py`)**: Reproducible benchmark comparing Rule-Based vs BKT vs Static Linear vs Random policies (`+0.1221` mastery gain and `0.000` prerequisite violations), 9-category misconception evaluation (`95.65%` accuracy), simulator-validated challenge generation (`100%` valid / `100%` invalid candidate rejection), and Rule-Based vs BKT predictive calibration comparison (`70.28%` vs `64.17%` accuracy on 720 replay interactions).
+- **Section 11 Experiments 1–4 (`services/api/adaptive/evaluation.py`, `scripts/evaluate_baseline.py`)**: Reproducible synthetic software benchmarks comparing Rule-Based vs BKT vs Static Linear vs Random policies (`+0.1221` simulated mastery gain and `0.000` prerequisite violations), 9-category misconception evaluation (`95.65%` accuracy), simulator-validated challenge generation (`100%` valid / `100%` invalid candidate rejection), and Rule-Based vs BKT predictive calibration comparison (`70.28%` vs `64.17%` accuracy on 720 replay interactions). These are not real learner outcomes or evidence of classroom effectiveness; see [the research evaluation protocol](docs/RESEARCH_EVALUATION.md).
 
 Run Section 11 Experiments from the repository root:
 

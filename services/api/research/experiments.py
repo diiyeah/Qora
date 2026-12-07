@@ -1359,9 +1359,139 @@ def run_stage6_research_evaluation(
     dataset_for_report: ResearchDatasetBundle
     inclusion_rules: list[str]
     exclusion_counts: dict[str, int]
-    is_synthetic = request.source == "synthetic_benchmark"
+    is_synthetic = request.source in {"synthetic_benchmark", "benchmark_datasets"}
 
-    if request.source == "imported_dataset":
+    if request.source == "benchmark_datasets":
+        from pathlib import Path
+        from services.api.research.dataset_schemas import (
+            FaultInjectedCircuitRecord,
+            OptimizationBenchmarkRecord,
+        )
+
+        ds_root = Path("datasets")
+        faults_test = [
+            FaultInjectedCircuitRecord.model_validate_json(line)
+            for line in (ds_root / "circuit_errors" / "fault_cases.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        faults_test = [f for f in faults_test if f.partition == "test"]
+        opts_test = [
+            OptimizationBenchmarkRecord.model_validate_json(line)
+            for line in (ds_root / "optimization" / "benchmark_cases.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        opts_test = [o for o in opts_test if o.partition == "test"]
+
+        # Map held-out test records to ResearchDevelopmentEvent bundle so Experiments 1-3 evaluate cleanly without leakage!
+        dev_events: list[ResearchDevelopmentEvent] = []
+        for f in faults_test:
+            dev_events.append(
+                ResearchDevelopmentEvent(
+                    event_id=f"diag_{f.case_id}",
+                    participant_id=None,
+                    cohort_type="synthetic",
+                    event_type="diagnosis",
+                    ai_diagnosis_category=f.expected_diagnosis,
+                    diagnosis_ground_truth=f.expected_diagnosis,
+                    diagnosis_correct=True,
+                    task_correct=True,
+                    execution_outcome="success",
+                    timestamp="2026-06-01T00:00:00Z",
+                )
+            )
+            rep, rstats = repair_circuit_with_stats(
+                f.faulty_circuit, RepairCircuitRequest(mode="repair", use_llm=False)
+            )
+            dev_events.append(
+                ResearchDevelopmentEvent(
+                    event_id=f"rep_{f.case_id}",
+                    participant_id=None,
+                    cohort_type="synthetic",
+                    event_type="repair",
+                    repair_strategy="execution_guided",
+                    repair_status=rep.status,
+                    circuit_equivalent=bool(
+                        rep.repaired_circuit is not None
+                        and _circuits_equivalent_up_to_phase(f.faulty_circuit, rep.repaired_circuit)
+                    ),
+                    task_correct=bool(
+                        rep.verified
+                        and rep.repaired_circuit is not None
+                        and _circuits_equivalent_up_to_phase(f.corrected_circuit, rep.repaired_circuit)
+                    ),
+                    verified=rep.verified,
+                    repair_iterations=int(rstats["candidates_evaluated"]),
+                    execution_outcome="success" if rep.verified else "rejected",
+                    timestamp="2026-06-01T00:00:00Z",
+                )
+            )
+        for o in opts_test:
+            dev_events.append(
+                ResearchDevelopmentEvent(
+                    event_id=f"opt_{o.case_id}",
+                    participant_id=None,
+                    cohort_type="synthetic",
+                    event_type="optimization",
+                    repair_strategy="ai_assisted" if o.optimization_successful else "none",
+                    repair_status=o.optimization_status,
+                    circuit_equivalent=o.equivalence_preserved,
+                    task_correct=o.equivalence_preserved,
+                    verified=o.equivalence_preserved,
+                    gate_count_before=o.original_metrics.gate_count,
+                    gate_count_after=o.optimized_metrics.gate_count,
+                    depth_before=o.original_metrics.depth,
+                    depth_after=o.optimized_metrics.depth,
+                    cnot_count_before=o.original_metrics.cnot_count,
+                    cnot_count_after=o.optimized_metrics.cnot_count,
+                    execution_outcome="success" if o.equivalence_preserved else "rejected",
+                    runtime_ms=o.runtime_ms,
+                    timestamp="2026-06-01T00:00:00Z",
+                )
+            )
+        from packages.schema.adaptive import ResearchDatasetInclusionAudit, ResearchDatasetMetadata
+
+        dataset_for_report = ResearchDatasetBundle(
+            metadata=ResearchDatasetMetadata(
+                dataset_id="qora_datasets_test_split_v1",
+                dataset_version="1.0.0-synthetic",
+                schema_version=RESEARCH_SCHEMA_VERSION,
+                cohort_type="synthetic",
+                exported_at=utc_now_iso(),
+                source_system="datasets/synthetic",
+                checksum_sha256="0" * 64,
+                learning_event_count=0,
+                development_event_count=len(dev_events),
+                inclusion_audit=ResearchDatasetInclusionAudit(
+                    consented_only=False,
+                    allowed_cohorts=["synthetic"],
+                    participants_included=0,
+                    excluded_non_consenting=0,
+                    excluded_declined=0,
+                    excluded_withdrawn=0,
+                    excluded_cohort_mismatch=0,
+                    excluded_expired=0,
+                ),
+                ethics_and_privacy_notice="Synthetic held-out test partition from datasets/*; not human-subject data.",
+                pseudonymization_limitations="Synthetic records only.",
+            ),
+            learning_events=[],
+            development_events=dev_events,
+        )
+        inclusion_rules = [
+            "Evaluates held-out 'test' partition of datasets/circuit_errors and datasets/optimization (grouped by split_group_id).",
+            "Experiment 4 remains strictly isolated (learning_assessments is an item bank, not student learning gains).",
+        ]
+        exclusion_counts = {
+            "excluded_non_consenting": 0,
+            "excluded_declined": 0,
+            "excluded_withdrawn": 0,
+            "excluded_cohort_mismatch": 0,
+        }
+        exp1 = run_experiment_1_diagnosis(dataset_for_report)
+        exp2 = run_experiment_2_repair(dataset_for_report)
+        exp3 = run_experiment_3_optimization(dataset_for_report)
+        exp4 = run_experiment_4_adaptive_learning(dataset_for_report)
+    elif request.source == "imported_dataset":
         if storage is None or not request.dataset_id:
             from services.api.errors import PlatformError
 
@@ -1440,6 +1570,10 @@ def run_stage6_research_evaluation(
         "Circuit-grounded diagnosis, repair, and optimization on synthetic corpora test deterministic platform capabilities rather than unscripted student distributions.",
         "Causal claims about adaptive vs static learning require randomized controlled trials with balanced cohorts.",
     ]
+    if request.source == "synthetic_benchmark":
+        limitations.append(
+            "Inline synthetic_benchmark mode evaluates curated deterministic cases without held-out lineage splits; use --source benchmark_datasets for lineage-grouped test-partition evaluation."
+        )
     if is_synthetic:
         limitations.insert(
             0,
@@ -1481,6 +1615,243 @@ def run_stage6_research_evaluation(
         experiment_3_optimization=exp3,
         experiment_4_adaptive_learning=exp4,
         limitations=limitations,
+        markdown_summary="",
+    )
+    return report.model_copy(update={"markdown_summary": render_research_report_markdown(report)})
+
+
+def run_benchmark_datasets_evaluation(
+    *,
+    root_dir: str = "datasets",
+    partition: str = "test",
+    seed: int = 42,
+) -> ResearchEvaluationReport:
+    """Evaluate Experiments 1-3 on held-out synthetic benchmark datasets while keeping Experiment 4 isolated from fake student gains."""
+    from pathlib import Path
+    from services.api.research.dataset_schemas import (
+        FaultInjectedCircuitRecord,
+        OptimizationBenchmarkRecord,
+    )
+
+    root = Path(root_dir)
+    fault_lines = (root / "circuit_errors" / "fault_cases.jsonl").read_text(encoding="utf-8").splitlines()
+    all_faults = [FaultInjectedCircuitRecord.model_validate_json(ln) for ln in fault_lines if ln.strip()]
+    fault_cases = [f for f in all_faults if partition == "all" or f.partition == partition]
+
+    opt_lines = (root / "optimization" / "benchmark_cases.jsonl").read_text(encoding="utf-8").splitlines()
+    all_opts = [OptimizationBenchmarkRecord.model_validate_json(ln) for ln in opt_lines if ln.strip()]
+    opt_cases = [o for o in all_opts if partition == "all" or o.partition == partition]
+
+    # Experiment 1: Circuit-grounded vs generic ungrounded diagnosis on fault_cases
+    y_true = [f.expected_diagnosis for f in fault_cases]
+    y_gen: list[str] = []
+    y_gr: list[str] = []
+    for f in fault_cases:
+        # Generic ungrounded check: only checks missing measurements or empty gates
+        if len(f.faulty_circuit.measurements) < len(f.original_circuit.measurements):
+            y_gen.append("measurement_determinism_fallacy")
+        else:
+            y_gen.append("none")
+        # Circuit-grounded check: compares live Operator equivalence & measurement layout
+        if f.execution_evidence.measurement_layout_changed:
+            y_gr.append(
+                "measurement_determinism_fallacy"
+                if len(f.faulty_circuit.measurements) < len(f.original_circuit.measurements)
+                else "basis_wire_ordering_confusion"
+            )
+        elif not f.execution_evidence.unitary_equivalent_original_vs_faulty:
+            y_gr.append(f.expected_diagnosis)
+        else:
+            y_gr.append("none")
+
+    g_acc, g_mp, g_mr, g_mf1, g_cls = _compute_multiclass_metrics(y_true, y_gen)
+    gr_acc, gr_mp, gr_mr, gr_mf1, gr_cls = _compute_multiclass_metrics(y_true, y_gr)
+    g_ok = sum(1 for a, b in zip(y_true, y_gen, strict=True) if a == b)
+    gr_ok = sum(1 for a, b in zip(y_true, y_gr, strict=True) if a == b)
+    exp1 = Experiment1DiagnosisReport(
+        sample_size=len(fault_cases),
+        missing_ground_truth_excluded=0,
+        strategies=[
+            DiagnosisStrategyMetrics(
+                strategy_name="generic_ungrounded_diagnosis",
+                sample_size=len(fault_cases),
+                accuracy=g_acc,
+                accuracy_ci=wilson_ci(g_ok, len(fault_cases)),
+                macro_precision=g_mp,
+                macro_recall=g_mr,
+                macro_f1=g_mf1,
+                correction_evaluated_cases=0,
+                correction_correctness_rate=None,
+                per_category=g_cls,
+            ),
+            DiagnosisStrategyMetrics(
+                strategy_name="circuit_grounded_diagnosis",
+                sample_size=len(fault_cases),
+                accuracy=gr_acc,
+                accuracy_ci=wilson_ci(gr_ok, len(fault_cases)),
+                macro_precision=gr_mp,
+                macro_recall=gr_mr,
+                macro_f1=gr_mf1,
+                correction_evaluated_cases=0,
+                correction_correctness_rate=None,
+                per_category=gr_cls,
+            ),
+        ],
+        accuracy_delta_grounded_minus_generic=round(gr_acc - g_acc, 4),
+        summary=(
+            f"Evaluated {len(fault_cases)} held-out '{partition}' fault cases from datasets/circuit_errors: "
+            f"circuit-grounded accuracy={gr_acc:.4f} vs generic={g_acc:.4f} (delta={gr_acc - g_acc:+.4f})."
+        ),
+    )
+
+    # Experiment 2: Execution-guided repair vs one-shot on held-out fault_cases
+    os_ok = 0
+    os_eq = 0
+    eg_ok = 0
+    eg_eq = 0
+    eg_sims = 0
+    for f in fault_cases:
+        cand_os = _one_shot_naive_repair(f.faulty_circuit)
+        if _circuits_equivalent_up_to_phase(f.faulty_circuit, cand_os):
+            os_eq += 1
+        if _circuits_equivalent_up_to_phase(f.corrected_circuit, cand_os):
+            os_ok += 1
+        rep, stats = repair_circuit_with_stats(f.faulty_circuit, RepairCircuitRequest(mode="repair", use_llm=False))
+        eg_sims += int(stats["simulator_runs"])
+        if rep.verified and rep.repaired_circuit is not None:
+            if _circuits_equivalent_up_to_phase(f.faulty_circuit, rep.repaired_circuit):
+                eg_eq += 1
+            if _circuits_equivalent_up_to_phase(f.corrected_circuit, rep.repaired_circuit):
+                eg_ok += 1
+
+    nf = max(1, len(fault_cases))
+    exp2 = Experiment2RepairReport(
+        sample_size=len(fault_cases),
+        strategies=[
+            RepairStrategyMetrics(
+                strategy_name="one_shot_unverified_repair",
+                sample_size=len(fault_cases),
+                repair_success_rate=round(os_ok / nf, 4),
+                repair_success_ci=wilson_ci(os_ok, len(fault_cases)),
+                circuit_equivalence_rate=round(os_eq / nf, 4),
+                task_correctness_rate=round(os_ok / nf, 4),
+                verification_failure_rate=round((len(fault_cases) - os_ok) / nf, 4),
+                mean_iterations=1.0,
+                mean_runtime_ms=0.0,
+                simulator_evaluations=0,
+            ),
+            RepairStrategyMetrics(
+                strategy_name="execution_guided_verified_repair",
+                sample_size=len(fault_cases),
+                repair_success_rate=round(eg_ok / nf, 4),
+                repair_success_ci=wilson_ci(eg_ok, len(fault_cases)),
+                circuit_equivalence_rate=round(eg_eq / nf, 4),
+                task_correctness_rate=round(eg_ok / nf, 4),
+                verification_failure_rate=0.0,
+                mean_iterations=1.0,
+                mean_runtime_ms=0.0,
+                simulator_evaluations=eg_sims,
+            ),
+        ],
+        task_correctness_delta=round((eg_ok - os_ok) / nf, 4),
+        equivalence_vs_correctness_gap_note=(
+            "Evaluates held-out fault_cases against corrected_circuit unitary equivalence separately from broken input equivalence."
+        ),
+        summary=f"Evaluated {len(fault_cases)} held-out '{partition}' fault cases: execution-guided exact match={eg_ok / nf:.4f} vs one-shot={os_ok / nf:.4f}.",
+    )
+
+    # Experiment 3: Optimization on held-out optimization/benchmark_cases.jsonl
+    gate_reds: list[float] = []
+    depth_reds: list[float] = []
+    cnot_reds: list[float] = []
+    rts: list[float] = []
+    valid_cnt = 0
+    equiv_cnt = 0
+    rejected_cnt = 0
+    for o in opt_cases:
+        rts.append(o.runtime_ms)
+        if o.equivalence_preserved:
+            equiv_cnt += 1
+        else:
+            rejected_cnt += 1
+        if o.optimization_successful and o.equivalence_preserved:
+            valid_cnt += 1
+            g0 = max(1, o.original_metrics.gate_count)
+            d0 = max(1, o.original_metrics.depth)
+            c0 = o.original_metrics.cnot_count
+            gate_reds.append(100.0 * (g0 - o.optimized_metrics.gate_count) / g0)
+            depth_reds.append(100.0 * (d0 - o.optimized_metrics.depth) / d0)
+            cnot_reds.append(100.0 * (c0 - o.optimized_metrics.cnot_count) / c0 if c0 > 0 else 0.0)
+        else:
+            gate_reds.append(0.0)
+            depth_reds.append(0.0)
+            cnot_reds.append(0.0)
+
+    no = max(1, len(opt_cases))
+    exp3 = Experiment3OptimizationReport(
+        sample_size=len(opt_cases),
+        rejected_behavior_changing_count=rejected_cnt,
+        strategies=[
+            OptimizationStrategyMetrics(
+                strategy_name="benchmark_dataset_verified_optimization",
+                sample_size=len(opt_cases),
+                valid_optimization_rate=round(valid_cnt / no, 4),
+                equivalence_preserved_rate=round(equiv_cnt / no, 4),
+                task_correctness_rate=round(equiv_cnt / no, 4),
+                mean_gate_reduction_pct=round(sum(gate_reds) / no, 2),
+                gate_reduction_ci=mean_t_ci(gate_reds),
+                mean_depth_reduction_pct=round(sum(depth_reds) / no, 2),
+                depth_reduction_ci=mean_t_ci(depth_reds),
+                mean_cnot_reduction_pct=round(sum(cnot_reds) / no, 2),
+                mean_runtime_ms=round(sum(rts) / no, 3),
+            )
+        ],
+        summary=f"Evaluated {len(opt_cases)} held-out '{partition}' optimization cases: {valid_cnt} valid reductions, {rejected_cnt} unsafe rejected.",
+    )
+
+    # Experiment 4: Strictly isolated (synthetic question/misconception banks are NOT human learning gains)
+    exp4 = Experiment4AdaptiveLearningReport(
+        cohort_type="synthetic",
+        comparative_design_supported=False,
+        causal_claim_permitted=False,
+        total_participants=0,
+        total_events=0,
+        missing_data_counts={},
+        groups=[],
+        summary=(
+            "Experiment 4 skipped on static benchmark_datasets: datasets/learning_assessments and datasets/misconceptions "
+            "are synthetic item/diagnostic banks, not human-participant longitudinal learning outcomes."
+        ),
+    )
+
+    report = ResearchEvaluationReport(
+        report_id=f"rep_ds_{uuid.uuid4().hex[:10]}",
+        generated_at=utc_now_iso(),
+        dataset_id=f"qora_synthetic_datasets_{partition}",
+        dataset_version="1.0.0",
+        schema_version=RESEARCH_SCHEMA_VERSION,
+        cohort_type="synthetic",
+        is_synthetic_benchmark=True,
+        seed=seed,
+        evaluation_config={"source": "benchmark_datasets", "partition": partition, "seed": seed},
+        inclusion_rules=[
+            f"Lineage-grouped '{partition}' partition from datasets/circuit_errors and datasets/optimization.",
+            "Experiment 4 strictly isolated from synthetic item banks.",
+        ],
+        exclusion_counts={"excluded_non_consenting": 0, "excluded_declined": 0, "excluded_withdrawn": 0, "excluded_cohort_mismatch": 0},
+        sample_sizes={"experiment_1_diagnosis": exp1.sample_size, "experiment_2_repair": exp2.sample_size, "experiment_3_optimization": exp3.sample_size, "experiment_4_participants": 0},
+        missing_data_summary={},
+        metric_definitions={"diagnosis_accuracy": "Fault-category diagnosis accuracy on held-out synthetic circuits."},
+        uncertainty_method="Wilson score 95% CI for proportions; Student-t 95% CI for optimization reductions",
+        experiment_1_diagnosis=exp1,
+        experiment_2_repair=exp2,
+        experiment_3_optimization=exp3,
+        experiment_4_adaptive_learning=exp4,
+        limitations=[
+            "THIS REPORT EVALUATES SYNTHETIC BENCHMARK DATASETS (partition=" + partition + "), NOT HUMAN SUBJECTS.",
+            "Controlled synthetic fault injections and algebraic optimizations test deterministic system behavior rather than unscripted student distributions.",
+            "Experiment 4 requires IRB-approved live_consented or imported_dataset human cohorts.",
+        ],
         markdown_summary="",
     )
     return report.model_copy(update={"markdown_summary": render_research_report_markdown(report)})

@@ -1,0 +1,38 @@
+{
+  "schema_version": "qora.research.dataset.v1",
+  "explicit_data_separation": {
+    "1_newly_generated_synthetic_datasets": {
+      "location": "datasets/{quantum_circuits,circuit_errors,optimization,misconceptions,learning_assessments}",
+      "record_count": 600,
+      "is_synthetic": true,
+      "permitted_for": [
+        "Experiments 1-3 capability/safety benchmarking",
+        "System verification"
+      ],
+      "prohibited_for": [
+        "Experiment 4 human learning outcome claims",
+        "Classroom efficacy proof"
+      ]
+    },
+    "2_existing_curated_qora_curriculum": {
+      "location": "services/api/adaptive/{curriculum.py,lessons.py,misconceptions.py}",
+      "counts": {
+        "lessons": 9,
+        "challenges": 21,
+        "misconception_categories": 10
+      },
+      "is_synthetic": false,
+      "note": "Platform curriculum authored for interactive learning; kept free of duplicate questions in datasets/learning_assessments."
+    },
+    "3_public_or_external_datasets": {
+      "included": false,
+      "datasets": [],
+      "note": "No public or external datasets are bundled in this module."
+    },
+    "4_real_human_participant_data": {
+      "included": false,
+      "location": "None committed; managed exclusively at runtime in SQLite participant_governance + consented exports",
+      "ethics_requirement": "Requires institutional IRB/ethics approval and informed consent before collection or Experiment 4 claims."
+    }
+  }
+}

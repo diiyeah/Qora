@@ -22,6 +22,7 @@ from services.api.convert.qiskit import qasm_to_schema, schema_to_code, schema_t
 from services.api.errors import PlatformError
 from services.api.sandbox.execute import execute_sandboxed_code
 from services.api.simulate import simulate_bell
+from services.api.simulate import cirq_adapter, pennylane
 from services.api.simulate.runner import simulate_arbitrary_circuit
 from packages.schema.models import Circuit
 
@@ -61,7 +62,7 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     backend_error = any("backend" in issue["loc"] for issue in issues)
     error = ErrorInfo(
         type="backend_unavailable" if backend_error else "syntax",
-        message="Only the Aer backend is available in Week 1." if backend_error else "Invalid request.",
+        message="The selected backend is unavailable or invalid." if backend_error else "Invalid request.",
         details={"issues": [
             {"location": list(issue["loc"]), "message": issue["msg"], "type": issue["type"]}
             for issue in issues
@@ -69,8 +70,8 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     )
     return JSONResponse(status_code=422, content=ErrorResponse(error=error).model_dump(mode="json"))
 
-# Backend Registry
-BACKENDS = {
+# Backend definitions are combined with runtime availability at request time.
+BACKENDS: dict[str, dict[str, Any]] = {
     "aer": {
         "id": "aer",
         "name": "Aer Simulator",
@@ -80,31 +81,48 @@ BACKENDS = {
     },
     "pennylane_default.qubit": {
         "id": "pennylane_default.qubit",
-        "name": "PennyLane Default",
+        "name": "PennyLane default.qubit",
         "max_qubits": 20,
         "supports_statevector": True,
-        "supports_noise": False
+        "supports_noise": False,
+        "module": "pennylane",
+        "install_command": "python -m pip install pennylane",
     },
     "cirq_simulator": {
         "id": "cirq_simulator",
         "name": "Cirq Simulator",
         "max_qubits": 20,
         "supports_statevector": True,
-        "supports_noise": True
+        "supports_noise": True,
+        "module": "cirq",
+        "install_command": "python -m pip install cirq",
     },
     "qbraid_local": {
         "id": "qbraid_local",
-        "name": "qBraid Local / Cloud",
+        "name": "Local Aer (qBraid fallback)",
         "max_qubits": 20,
         "supports_statevector": True,
-        "supports_noise": True
+        "supports_noise": True,
+        "execution_mode": "local_aer_fallback",
+        "cloud_available": False,
     }
 }
 
 @router.get("/backends", tags=["backends"])
 def list_backends() -> dict[str, Any]:
-    """List all registered backends and their capabilities (Week 7)."""
-    return {"backends": list(BACKENDS.values())}
+    """List registered backends and whether this API process can run them now."""
+    backends: list[dict[str, Any]] = []
+    installed_sdks = {"cirq": cirq_adapter.cirq, "pennylane": pennylane.qml}
+    for backend in BACKENDS.values():
+        result = {key: value for key, value in backend.items() if key not in {"module", "install_command"}}
+        module = backend.get("module")
+        available = module is None or installed_sdks.get(str(module)) is not None
+        result["available"] = available
+        if not available:
+            result["unavailable_reason"] = f"Optional dependency '{module}' is not installed."
+            result["install_command"] = backend["install_command"]
+        backends.append(result)
+    return {"backends": backends}
 
 @app.exception_handler(HTTPException)
 async def http_error_handler(request: Request, exc: HTTPException) -> JSONResponse:
@@ -134,16 +152,27 @@ def health() -> HealthResponse:
 
 
 @router.post(
-    "/simulate", response_model=SimulationResult, tags=["simulation"],
+    "/simulate", response_model=SimulationResult | dict[str, Any], tags=["simulation"],
     responses={
         422: {"model": ErrorResponse},
         500: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
 )
-def simulate(request: SimulationRequest) -> SimulationResult:
-    """Run the fixed Bell circuit on Aer. General circuit input arrives in Week 2."""
-    return simulate_bell(shots=request.shots, seed=request.seed)
+def simulate(request: SimulationRequest) -> SimulationResult | dict[str, Any]:
+    """Run a supplied circuit; default to the Bell demo for older clients."""
+    if request.circuit is None:
+        if request.backend != "aer":
+            raise PlatformError("backend_unavailable", "The Bell demo supports only the Aer backend.", status_code=422)
+        return simulate_bell(shots=request.shots, seed=request.seed)
+    return simulate_arbitrary_circuit(
+        request.circuit,
+        backend=request.backend,
+        shots=request.shots,
+        noise=request.noise,
+        seed=request.seed,
+        include_per_gate_states=request.include_per_gate_states,
+    )
 
 
 class CircuitSimulationRequest(BaseModel):
