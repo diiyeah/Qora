@@ -39,7 +39,7 @@ def test_arbitrary_simulation_noise_sandbox_convert_and_analyze(
 
     with TestClient(app) as client:
         # Week 1 strict contract on /v1/simulate must remain intact
-        legacy_strict = client.post("/v1/simulate", json={"circuit": bell, "shots": 100})
+        legacy_strict = client.post("/v1/simulate", json={"circuit": bell, "shots": 100, "extra_field": True})
         assert legacy_strict.status_code == 422
         assert legacy_strict.json()["error"]["type"] == "syntax"
 
