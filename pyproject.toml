@@ -33,6 +33,7 @@ include = ["services*", "packages*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-ra"
 
 [tool.mypy]
