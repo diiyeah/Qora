@@ -429,6 +429,8 @@ def _create_windows_sandbox_job(proc: subprocess.Popen[str], limits: SandboxLimi
     import ctypes
     from ctypes import wintypes
 
+    ctypes_win: Any = ctypes
+
     class IoCounters(ctypes.Structure):
         _fields_ = [
             ("ReadOperationCount", ctypes.c_ulonglong),
@@ -462,7 +464,7 @@ def _create_windows_sandbox_job(proc: subprocess.Popen[str], limits: SandboxLimi
             ("PeakJobMemoryUsed", ctypes.c_size_t),
         ]
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = ctypes_win.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
     kernel32.CreateJobObjectW.restype = wintypes.HANDLE
     kernel32.SetInformationJobObject.argtypes = [
@@ -478,7 +480,7 @@ def _create_windows_sandbox_job(proc: subprocess.Popen[str], limits: SandboxLimi
 
     job = kernel32.CreateJobObjectW(None, None)
     if not job:
-        raise ctypes.WinError(ctypes.get_last_error())
+        raise ctypes_win.WinError(ctypes_win.get_last_error())
 
     try:
         info = ExtendedLimitInformation()
@@ -491,14 +493,14 @@ def _create_windows_sandbox_job(proc: subprocess.Popen[str], limits: SandboxLimi
         info.ProcessMemoryLimit = limits.max_memory_mb * 1024 * 1024
         info.JobMemoryLimit = limits.max_memory_mb * 1024 * 1024
         if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise ctypes_win.WinError(ctypes_win.get_last_error())
 
         process_handle = kernel32.OpenProcess(0x0001 | 0x0100, False, proc.pid)
         if not process_handle:
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise ctypes_win.WinError(ctypes_win.get_last_error())
         try:
             if not kernel32.AssignProcessToJobObject(job, process_handle):
-                raise ctypes.WinError(ctypes.get_last_error())
+                raise ctypes_win.WinError(ctypes_win.get_last_error())
         finally:
             kernel32.CloseHandle(process_handle)
         return int(job)
@@ -512,7 +514,8 @@ def _close_windows_job(job_handle: int) -> None:
     import ctypes
     from ctypes import wintypes
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ctypes_win: Any = ctypes
+    kernel32 = ctypes_win.WinDLL("kernel32", use_last_error=True)
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
     kernel32.CloseHandle(wintypes.HANDLE(job_handle))
