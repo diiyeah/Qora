@@ -20,6 +20,7 @@ from services.api.analyze.metrics import analyze_circuit
 from services.api.analyze.noise import evaluate_noise_sensitivity
 from services.api.convert.qiskit import qasm_to_schema, schema_to_code, schema_to_qiskit
 from services.api.errors import PlatformError
+from services.api.research.scheduler import RetentionScheduler
 from services.api.sandbox.execute import execute_sandboxed_code
 from services.api.simulate import simulate_bell
 from services.api.simulate import cirq_adapter, pennylane
@@ -29,7 +30,12 @@ from packages.schema.models import Circuit
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     validate_auth_configuration()
-    yield
+    scheduler = RetentionScheduler()
+    await scheduler.start()
+    try:
+        yield
+    finally:
+        await scheduler.stop()
 
 
 app = FastAPI(
