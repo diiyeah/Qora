@@ -3,9 +3,11 @@ import { normalizeBackendName, normalizeCircuitForBackend, proxyJsonPost } from 
 
 export async function POST(req: NextRequest) {
   const body = await req.json();
+  const authHeader = req.headers.get('authorization');
+  const extraHeaders = authHeader ? { Authorization: authHeader } : undefined;
   const circuit = normalizeCircuitForBackend(body?.circuit);
   if (!circuit) {
-    return proxyJsonPost('/v1/simulate', body);
+    return proxyJsonPost('/v1/simulate', body, extraHeaders);
   }
 
   const payload = {
@@ -16,5 +18,5 @@ export async function POST(req: NextRequest) {
     seed: body?.seed ?? null,
     include_per_gate_states: body?.include_per_gate_states ?? true,
   };
-  return proxyJsonPost('/v1/simulate/circuit', payload);
+  return proxyJsonPost('/v1/simulate/circuit', payload, extraHeaders);
 }

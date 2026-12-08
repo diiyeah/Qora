@@ -298,6 +298,45 @@ def _generic_ungrounded_diagnosis(task_id: str, circuit: Circuit | None, selecte
     return "none", circuit
 
 
+def _predict_grounded_diagnosis(
+    *,
+    original_circuit: Any,
+    faulty_circuit: Any,
+    execution_evidence: Any,
+) -> str:
+    """Independently predict fault diagnosis from circuit structure and execution evidence only."""
+    if getattr(execution_evidence, "measurement_layout_changed", False):
+        if len(faulty_circuit.measurements) < len(original_circuit.measurements):
+            return "measurement_determinism_fallacy"
+        return "basis_wire_ordering_confusion"
+
+    if getattr(execution_evidence, "unitary_equivalent_original_vs_faulty", True):
+        return "none"
+
+    orig_gates = [(g.name.lower(), tuple(g.qubits)) for g in original_circuit.gates]
+    faulty_gates = [(g.name.lower(), tuple(g.qubits)) for g in faulty_circuit.gates]
+    orig_names = [g[0] for g in orig_gates]
+    faulty_names = [g[0] for g in faulty_gates]
+
+    if sorted(orig_names) == sorted(faulty_names) and orig_gates != faulty_gates:
+        for (on, oq), (fn, fq) in zip(orig_gates, faulty_gates):
+            if on == fn == "cx" and oq != fq and set(oq) == set(fq):
+                return "cnot_direction_and_control_confusion"
+        return "gate_order_noncommutativity"
+
+    phase_gates = {"z", "s", "sdg", "t", "tdg", "rz", "p"}
+    if any(n in phase_gates for n in set(orig_names) ^ set(faulty_names)):
+        return "phase_vs_probability_blindness"
+
+    if any(n in {"h", "ry", "rx"} for n in set(orig_names) ^ set(faulty_names)):
+        return "superposition_vs_entanglement_confusion"
+
+    if any(n == "cx" for n in set(orig_names) | set(faulty_names)):
+        return "cnot_direction_and_control_confusion"
+
+    return "gate_order_noncommutativity"
+
+
 def run_experiment_1_diagnosis(
     bundle: ResearchDatasetBundle | None = None,
 ) -> Experiment1DiagnosisReport:
@@ -1652,17 +1691,14 @@ def run_benchmark_datasets_evaluation(
             y_gen.append("measurement_determinism_fallacy")
         else:
             y_gen.append("none")
-        # Circuit-grounded check: compares live Operator equivalence & measurement layout
-        if f.execution_evidence.measurement_layout_changed:
-            y_gr.append(
-                "measurement_determinism_fallacy"
-                if len(f.faulty_circuit.measurements) < len(f.original_circuit.measurements)
-                else "basis_wire_ordering_confusion"
+        # Circuit-grounded check: independent prediction from structure & execution evidence
+        y_gr.append(
+            _predict_grounded_diagnosis(
+                original_circuit=f.original_circuit,
+                faulty_circuit=f.faulty_circuit,
+                execution_evidence=f.execution_evidence,
             )
-        elif not f.execution_evidence.unitary_equivalent_original_vs_faulty:
-            y_gr.append(f.expected_diagnosis)
-        else:
-            y_gr.append("none")
+        )
 
     g_acc, g_mp, g_mr, g_mf1, g_cls = _compute_multiclass_metrics(y_true, y_gen)
     gr_acc, gr_mp, gr_mr, gr_mf1, gr_cls = _compute_multiclass_metrics(y_true, y_gr)

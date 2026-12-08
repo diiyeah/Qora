@@ -3,6 +3,7 @@ import { getBackendBaseUrl, normalizeBackendName } from '@/lib/backendProxy';
 
 export async function POST(req: NextRequest) {
   const body = await req.json();
+  const authHeader = req.headers.get('authorization');
   const payload = {
     code: String(body?.code || ''),
     framework: body?.framework || 'qiskit',
@@ -13,7 +14,10 @@ export async function POST(req: NextRequest) {
   try {
     const response = await fetch(targetUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authHeader ? { Authorization: authHeader } : {}),
+      },
       body: JSON.stringify(payload),
       cache: 'no-store',
     });
