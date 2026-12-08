@@ -7,7 +7,7 @@ from typing import Any
 try:
     import cirq
 except ImportError:
-    cirq = None
+    cirq = None  # type: ignore[assignment]
 
 from packages.schema.models import Circuit, Gate
 from services.api.errors import PlatformError

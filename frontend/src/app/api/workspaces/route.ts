@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 
 const BACKEND_URL = (process.env.QORA_API_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
-const fallbackWorkspaces: any[] = [];
+const fallbackWorkspaces: Record<string, unknown>[] = [];
 
 export async function GET(request: Request) {
   const authHeader = request.headers.get('authorization');

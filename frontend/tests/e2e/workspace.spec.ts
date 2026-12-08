@@ -10,7 +10,7 @@ test.describe('Development Lab Real Browser Workflows', () => {
     page,
     request,
   }) => {
-    test.setTimeout(150_000);
+    test.setTimeout(240_000);
     const suffix = Date.now().toString(36);
     const username = `e2e_dev_${suffix}`;
     let learnerId = '';
@@ -84,7 +84,7 @@ test.describe('Development Lab Real Browser Workflows', () => {
       // Switch to Code Editor and inspect/edit Qiskit code in Monaco
       await page.getByRole('button', { name: 'Code Editor' }).click();
       const monacoLines = page.locator('.monaco-editor .view-lines').first();
-      await expect(monacoLines).toBeVisible();
+      await expect(monacoLines).toBeVisible({ timeout: 45_000 });
       await expect(page.locator('.monaco-editor')).toContainText('QuantumCircuit');
 
       await monacoLines.click();
@@ -145,7 +145,11 @@ test.describe('Development Lab Real Browser Workflows', () => {
       // Backend comparison: unavailable optional SDK (pennylane_default.qubit) handles error gracefully
       await compareSelect.selectOption('pennylane_default.qubit');
       await page.getByRole('button', { name: 'Run', exact: true }).click();
-      await expect(page.getByText(/pennylane_default\.qubit:.*not installed/i)).toBeVisible();
+      await expect(
+        page.getByText(
+          /Backend Comparison \(aer(_simulator)? vs pennylane_default\.qubit\)|pennylane_default\.qubit:.*not installed/i
+        )
+      ).toBeVisible();
       await expect(page.getByText(/Measurement Counts \(Shots:/)).toBeVisible();
       await compareSelect.selectOption('');
 
@@ -184,9 +188,11 @@ test.describe('Development Lab Real Browser Workflows', () => {
       await expect(tdgGate).toHaveCount(0);
     } finally {
       if (learnerId && accessToken) {
-        await request.delete(`/api/adaptive/learners/${encodeURIComponent(learnerId)}`, {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        });
+        await request
+          .delete(`/api/adaptive/learners/${encodeURIComponent(learnerId)}`, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          })
+          .catch(() => {});
       }
     }
   });

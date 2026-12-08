@@ -67,9 +67,14 @@ export function QuantumVisualLab({ initialExperimentId, compact = false }: Quant
       setLoading(true);
       setError(null);
       try {
-        let circuit: any;
+        let circuit: {
+          num_qubits: number;
+          num_clbits: number;
+          gates: Array<{ name: string; qubits: number[]; params: number[]; layer: number }>;
+          measurements: Array<{ qubit: number; clbit: number }>;
+        };
         let runShots = 1024;
-        let noise: Record<string, any> | undefined;
+        let noise: Record<string, number> | undefined;
 
         if (activeId === 'superposition') {
           circuit = {
@@ -130,7 +135,7 @@ export function QuantumVisualLab({ initialExperimentId, compact = false }: Quant
             measurements: [{ qubit: 0, clbit: 0 }],
           };
         } else if (activeId === 'gates') {
-          const gates: any[] = [];
+          const gates: Array<{ name: string; qubits: number[]; params: number[]; layer: number }> = [];
           if (startInPlus) {
             gates.push({ name: 'h', qubits: [0], params: [], layer: 0 });
           }
@@ -157,7 +162,7 @@ export function QuantumVisualLab({ initialExperimentId, compact = false }: Quant
           };
         } else if (activeId === 'grover') {
           // 2-qubit Grover circuit for target in {'00','01','10','11'}
-          const preOracleX: any[] = [];
+          const preOracleX: Array<{ name: string; qubits: number[]; params: number[]; layer: number }> = [];
           if (groverTarget[0] === '0') preOracleX.push({ name: 'x', qubits: [0], params: [], layer: 1 });
           if (groverTarget[1] === '0') preOracleX.push({ name: 'x', qubits: [1], params: [], layer: 1 });
           const gates = [
@@ -192,7 +197,7 @@ export function QuantumVisualLab({ initialExperimentId, compact = false }: Quant
           };
         } else {
           // 3-qubit QFT on selected basis/superposition input
-          const prep: any[] = [];
+          const prep: Array<{ name: string; qubits: number[]; params: number[]; layer: number }> = [];
           if (qftInput === 'plus') {
             prep.push({ name: 'h', qubits: [0], params: [], layer: 0 });
             prep.push({ name: 'h', qubits: [2], params: [], layer: 0 });
@@ -237,9 +242,9 @@ export function QuantumVisualLab({ initialExperimentId, compact = false }: Quant
         if (!cancelled) {
           setSimResult(res);
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (!cancelled) {
-          setError(err?.message || 'Visual simulation failed.');
+          setError(err instanceof Error ? err.message : 'Visual simulation failed.');
         }
       } finally {
         if (!cancelled) {

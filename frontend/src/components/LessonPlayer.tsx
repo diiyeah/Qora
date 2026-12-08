@@ -54,8 +54,8 @@ export function LessonPlayer({
       } else if (!selectedLessonId && list.length > 0) {
         setSelectedLessonId(list[0].lesson.lesson_id);
       }
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load structured lessons.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to load structured lessons.');
     }
   };
 
@@ -97,8 +97,8 @@ export function LessonPlayer({
       if (onProgressUpdated) {
         onProgressUpdated();
       }
-    } catch (err: any) {
-      setError(err?.message || 'Could not update lesson progress.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Could not update lesson progress.');
     } finally {
       setSavingStage(false);
     }
@@ -116,8 +116,8 @@ export function LessonPlayer({
       });
       setDemoSim(res);
       await markStageCompleted('circuit');
-    } catch (err: any) {
-      setError(err?.message || 'Demo circuit simulation failed.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Demo circuit simulation failed.');
     } finally {
       setDemoSimLoading(false);
     }

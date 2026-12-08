@@ -227,7 +227,7 @@ export interface MisconceptionDiagnosis {
   title: string;
   description: string;
   confidence: number;
-  evidence: Record<string, any>;
+  evidence: Record<string, unknown>;
   corrective_explanation: string;
   recommended_action: string;
   recommended_task_id: string | null;
@@ -244,7 +244,7 @@ export interface EvaluationFeedback {
   feedback: string;
   state_fidelity: number | null;
   measurement_tvd: number | null;
-  circuit_metrics: Record<string, any> | null;
+  circuit_metrics: Record<string, unknown> | null;
   checks: Array<{ name: string; passed: boolean; detail: string }>;
   test_results?: TestCaseResult[];
   compiled_circuit?: CircuitSchema | null;
@@ -449,8 +449,8 @@ export interface RepairCircuitResponse {
   repaired_code?: string | null;
   code_diff: string;
   rules_applied: string[];
-  metrics_before: Record<string, any>;
-  metrics_after?: Record<string, any> | null;
+  metrics_before: { depth?: number; gate_count?: number; total_gates?: number; qiskit_depth?: number; [key: string]: unknown };
+  metrics_after?: { depth?: number; gate_count?: number; total_gates?: number; qiskit_depth?: number; [key: string]: unknown } | null;
   state_fidelity?: number | null;
   measurement_tvd?: number | null;
   explanation: string;
@@ -475,7 +475,7 @@ export interface GateExplanationStep {
 export interface ExplainCircuitResponse {
   num_qubits: number;
   gate_count: number;
-  circuit_metrics: Record<string, any>;
+  circuit_metrics: Record<string, unknown>;
   final_probabilities: Record<string, number>;
   final_statevector: number[][];
   steps: GateExplanationStep[];
@@ -486,7 +486,7 @@ export interface ExplainCircuitResponse {
 export interface TutorAskResponse {
   answer: string;
   provider: string;
-  circuit_metrics: Record<string, any> | null;
+  circuit_metrics: Record<string, unknown> | null;
   probabilities: Record<string, number> | null;
   step_by_step: GateExplanationStep[];
   detected_issues: string[];
@@ -520,7 +520,7 @@ export interface AlgorithmDemoSpec {
 
 export interface AlgorithmSimulationResponse {
   algorithm: AlgorithmDemoSpec;
-  simulation: Record<string, any>;
+  simulation: { probabilities?: Record<string, number>; ideal_probabilities?: Record<string, number>; counts?: Record<string, number>; [key: string]: unknown };
   step_explanations: GateExplanationStep[];
 }
 
@@ -563,7 +563,7 @@ export interface PolicyBenchmarkResult {
 
 export interface BenchmarkResponse {
   seed: number;
-  rule_config: Record<string, any>;
+  rule_config: Record<string, unknown>;
   policies: PolicyBenchmarkResult[];
   summary: string;
 }

@@ -16,7 +16,7 @@ export function CircuitCanvas({ circuit, onCircuitChange }: CircuitCanvasProps) 
   const numLayers = Math.max(
     8,
     ...circuit.gates.map((g) => g.layer || 0),
-    ...circuit.measurements.map((m) => circuit.gates.length + 1)
+    ...circuit.measurements.map(() => circuit.gates.length + 1)
   ) + 2;
 
   const handleDragOver = (e: React.DragEvent, layer: number, qubit: number) => {

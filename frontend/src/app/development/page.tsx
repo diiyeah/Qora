@@ -90,7 +90,7 @@ export default function DevelopmentMode() {
   const [codeErrorMessage, setCodeErrorMessage] = useState<string | null>(null);
 
   // Week 7 & 8 Additions
-  const [backends, setBackends] = useState<any[]>([]);
+  const [backends, setBackends] = useState<Array<{ id: string; name: string; [key: string]: unknown }>>([]);
   const [selectedBackend, setSelectedBackend] = useState('aer_simulator');
   const [compareBackend, setCompareBackend] = useState('');
   const [useNoise, setUseNoise] = useState(false);
@@ -123,8 +123,8 @@ export default function DevelopmentMode() {
       } else {
         setWorkspaces(Array.isArray(data.workspaces) ? data.workspaces : []);
       }
-    } catch (err: any) {
-      setWorkspacesError(err?.message || 'Failed to load workspaces.');
+    } catch (err: unknown) {
+      setWorkspacesError(err instanceof Error ? err.message : 'Failed to load workspaces.');
     } finally {
       setWorkspacesLoading(false);
     }
@@ -206,13 +206,14 @@ export default function DevelopmentMode() {
         }
       }
       setActiveTab(newTab);
-    } catch (err: any) {
-      if (err.type === 'syntax' && err.line) {
-        setCodeErrorLine(err.line);
-        setCodeErrorMessage(err.message);
+    } catch (err: unknown) {
+      const e = err as { type?: string; line?: number; message?: string };
+      if (e.type === 'syntax' && e.line) {
+        setCodeErrorLine(e.line);
+        setCodeErrorMessage(e.message || 'Syntax error');
         setError("Syntax error in your code. Please fix it before switching to the builder.");
       } else {
-        setError(err.message || "Failed to sync");
+        setError(e.message || "Failed to sync");
       }
     } finally {
       setIsLoading(false);
@@ -224,6 +225,10 @@ export default function DevelopmentMode() {
     setError(null);
     try {
       const source = activeTab === 'builder' ? normalizeCircuitForBackend(schema) : code;
+      if (!source) {
+        setError('No circuit or code available to export.');
+        return;
+      }
       const res = await QuantumAPI.convert(source, 'qasm');
       setExportedQasm(res.converted);
       const blob = new Blob([res.converted], { type: 'text/plain' });
@@ -233,8 +238,8 @@ export default function DevelopmentMode() {
       a.download = 'circuit.qasm';
       a.click();
       URL.revokeObjectURL(url);
-    } catch (err: any) {
-      setError(err.message || "Failed to export QASM");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to export QASM");
     } finally {
       setIsLoading(false);
     }
@@ -267,8 +272,8 @@ export default function DevelopmentMode() {
         setWorkspaceStatus(`Saved "${workspaceName.trim() || 'Untitled Workspace'}"`);
         await fetchWorkspaces(activeLearnerId || undefined);
       }
-    } catch (err: any) {
-      setWorkspacesError(err?.message || 'Failed to save workspace');
+    } catch (err: unknown) {
+      setWorkspacesError(err instanceof Error ? err.message : 'Failed to save workspace');
     } finally {
       setIsLoading(false);
     }
@@ -316,8 +321,8 @@ export default function DevelopmentMode() {
         duration_seconds: 30,
       });
       setLearningEval(result);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to evaluate learning challenge.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to evaluate learning challenge.');
     } finally {
       setIsLoading(false);
     }
@@ -344,20 +349,22 @@ export default function DevelopmentMode() {
             backend: compareBackend,
           });
           setCompareResults(res2);
-        } catch (cmpErr: any) {
+        } catch (cmpErr: unknown) {
           setCompareResults(null);
+          const e = cmpErr as { response?: { data?: { error?: { message?: string } } }; message?: string };
           const msg =
-            cmpErr?.response?.data?.error?.message ||
-            cmpErr?.message ||
+            e?.response?.data?.error?.message ||
+            e?.message ||
             `Backend '${compareBackend}' is unavailable for comparison.`;
           setCompareError(msg);
         }
       } else {
         setCompareResults(null);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const e = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
       setError(
-        err?.response?.data?.error?.message || err?.message || 'Failed to run simulation'
+        e?.response?.data?.error?.message || e?.message || 'Failed to run simulation'
       );
     } finally {
       setIsLoading(false);

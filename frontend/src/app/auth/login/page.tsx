@@ -23,8 +23,8 @@ export default function Login() {
       });
       saveAuthSession(auth);
       router.push('/learning');
-    } catch (err: any) {
-      setError(err?.message || 'Sign in failed.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Sign in failed.');
     } finally {
       setIsLoading(false);
     }

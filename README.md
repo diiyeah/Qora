@@ -2,19 +2,11 @@
 
 Backend and Next.js frontend for the **AI-Powered Quantum Computing Development, Optimization and Adaptive Learning Platform**. The repository now includes circuit simulation, conversion, analysis, sandboxed execution, adaptive learning, and research tooling.
 
-## Week 1 milestone
+## Initial Week 1 milestone (historical)
 
-- Python 3.11+ package with locked dependencies, FastAPI, Pydantic v2, Qiskit, and Qiskit Aer.
-- Shared circuit contract and checked-in JSON Schema for frontend consumers.
-- Versioned health and simulation endpoints, with the originally requested unversioned aliases.
-- Hardcoded Bell-circuit simulation with shot counts, seed support, and qubit 0 on the left.
-- Structured API errors and a Python simulation function usable without HTTP.
-- Docker/Compose runtime and GitHub Actions checks on pushes and pull requests.
-- Tests covering schema validation, Bell counts, asymmetric X-flips, reproducibility, failure handling, and OpenAPI response contracts; strict mypy checks.
+The first milestone introduced the FastAPI service, shared circuit schema, Bell-circuit simulation, structured errors, Docker/Compose, and Python CI. Its original fixed-circuit and feature-scope notes are historical: later milestones added arbitrary circuit simulation, conversion, analysis, sandboxing, adaptive learning, and research tooling. See the current API reference and feature status below for the maintained behavior.
 
-Validation: 64 tests and strict mypy pass locally on Windows/Python 3.13. GitHub Actions verifies Python 3.11 and 3.13, plus Docker build/start and live HTTP checks.
-
-Week 1 accepts **only the fixed Bell circuit** at `/simulate`. Arbitrary circuit input, probabilities, statevectors, and fixtures are Week 2 work. No AI/LLM, learner models, or dashboards are implemented.
+The current backend CI matrix runs Python 3.11 and 3.13, pytest, strict mypy, schema-drift checks, and a separate Docker HTTP smoke test. The current test count changes with the suite; consult CI for the latest result.
 
 ## Repository layout
 
@@ -22,17 +14,19 @@ Week 1 accepts **only the fixed Bell circuit** at `/simulate`. Arbitrary circuit
 services/api/
   main.py                 FastAPI application
   errors.py               Structured engine errors
-  simulate/               Importable Aer engine
-  convert/                Reserved for Weeks 2/4
-  sandbox/                Reserved for Week 3
-  analyze/                Reserved for Week 5
+  simulate/               Aer and backend adapter engines
+  convert/                Qiskit/OpenQASM conversion
+  sandbox/                Isolated code execution
+  analyze/                Circuit and noise analysis
+  adaptive/               Auth, lessons, challenges, analytics, algorithms
+  research/               Consent, exports, retention, experiments
+  tutor/                  Deterministic tutor and verified repair
 packages/schema/
   models.py               Circuit models and validation
-  api.py                  Week 1 request/result/error models
   circuit.schema.json     Exported circuit contract
-data/fixtures/            Reserved for Week 2 fixtures
-tests/                    pytest suite
-scripts/smoke_api.py       Checks a running API
+frontend/                 Next.js app, API proxies, unit and Playwright tests
+tests/                    Python regression suite
+scripts/                  Bootstrap, validation, research and smoke-test CLIs
 docker-compose.yml        API container configuration
 .github/workflows/        Backend CI
 ```
@@ -47,7 +41,7 @@ python -m uv sync --locked
 python -m uv run --locked uvicorn services.api.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-`uv` creates `.venv` and installs the versions from `uv.lock`, including Qiskit/Aer and development tools. The lock includes separate dependency resolutions where Python 3.11 needs older compatible releases. There are no cloud credentials or environment variables required for Week 1.
+`uv` creates `.venv` and installs the locked runtime and development dependencies, including Qiskit/Aer, Cirq, PennyLane, and the Python development tools. Cirq and PennyLane remain optional at runtime; the developer install includes them so adapter tests can run without being skipped. The Docker image uses runtime dependencies only. No cloud credentials are needed for local simulation; production authentication and optional LLM phrasing have separate configuration requirements described below.
 
 - [Interactive API documentation](http://127.0.0.1:8000/docs)
 - [Alternative API reference](http://127.0.0.1:8000/redoc)
@@ -105,7 +99,7 @@ For an arbitrary circuit, include the shared `Circuit` contract in `circuit`:
 
 `backend` defaults to `aer`; available adapters depend on installed optional dependencies. `shots` defaults to 1024 and must be an integer from 1 to 100000. `seed` defaults to `null`; an integer from 0 to 4294967295 makes sampling reproducible within the same dependency environment. The circuit contract currently supports 16 gate types and final measurements after all gates; mid-circuit measurements and conditional operations are not represented.
 
-`GET /v1/backends` reports runtime availability. Aer is included by default. To enable the optional adapters, install `cirq` or `pennylane` in the same Python environment as the API (`python -m pip install cirq` or `python -m pip install pennylane`). Unavailable adapters include an install command in the response and are disabled in the development lab. `qbraid_local` currently means local Aer fallback only; it does not submit jobs to qBraid cloud.
+`GET /v1/backends` reports runtime availability. Aer is included by default. A standard developer setup (`uv sync --locked`) installs the Cirq and PennyLane SDKs from the dev dependency group. Minimal runtime installs, including the Docker image, omit them; those backends are then reported unavailable and disabled in the development lab. `qbraid_local` currently means local Aer fallback only; it does not submit jobs to qBraid cloud.
 
 The circuit applies `h` to qubit 0, then `cx` from qubit 0 to qubit 1, and measures both qubits into their matching classical bits. Example response (counts are illustrative):
 
@@ -265,7 +259,7 @@ npm --prefix frontend run test:unit
 npm --prefix frontend run build
 ```
 
-Run real-browser Chromium Playwright tests against live `next start` + FastAPI `uvicorn` (`QORA_STRICT_AUTH=true`, `QORA_ALLOW_DEMO_LEARNER=true`, isolated `QORA_DB_PATH=data/qora_e2e.db` configured in `frontend/playwright.config.ts`):
+Run real-browser Chromium Playwright tests against live `next start` + FastAPI `uvicorn` (`QORA_STRICT_AUTH=true`, `QORA_ALLOW_DEMO_LEARNER=true`, isolated `QORA_DB_PATH=data/qora_e2e.db` configured in `frontend/tests/e2e/global-setup.ts`). Build the frontend first; the E2E harness starts and stops its own servers and requires ports 3000 and 8000 to be free:
 
 ```shell
 npm --prefix frontend run test:e2e
@@ -279,8 +273,8 @@ Covered end-to-end workflows (`frontend/tests/e2e/workspace.spec.ts`, `frontend/
 The Playwright project currently runs Chromium only. These E2E checks cover the listed flows against the local Aer simulator; they do not cover every UI state, browser, optional backend SDK, production deployment, or physical quantum hardware.
 
 Optional dependency notes:
-- `eslint` / `.eslintrc` are not installed in `frontend/`, so `npm --prefix frontend run lint` is interactive/unconfigured rather than enforced here (`npm run build` validates strict TypeScript types across all app routes and components).
-- `cirq` and `pennylane` remain optional backend dependencies not bundled in `pyproject.toml`/`uv.lock`; adapter parity is verified with deterministic fake-SDK tests and graceful live unavailability handling (`pennylane_default.qubit` comparison in Playwright).
+- Frontend lint is configured with ESLint and `eslint-config-next`; run `npm --prefix frontend run lint`.
+- Cirq and PennyLane are in the default developer dependency group and lockfile. Minimal production/runtime installs can omit them; adapter availability is reported by `/v1/backends`.
 
 ## Stage 6: Consent Governance, Anonymized Data Pipeline & Experiments 1–4
 

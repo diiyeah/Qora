@@ -46,9 +46,9 @@ export function AlgorithmPlayground({
             setSelectedId(items[0].algorithm_id);
           }
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (!cancelled) {
-          setError(err?.message || 'Failed to load algorithm library.');
+          setError(err instanceof Error ? err.message : 'Failed to load algorithm library.');
         }
       } finally {
         if (!cancelled) {
@@ -89,8 +89,8 @@ export function AlgorithmPlayground({
       });
       setSimOutput(res);
       setActiveStepIdx(Math.max(0, res.step_explanations.length - 1));
-    } catch (err: any) {
-      setError(err?.message || 'Failed to simulate algorithm.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to simulate algorithm.');
     } finally {
       setSimLoading(false);
     }
@@ -102,7 +102,7 @@ export function AlgorithmPlayground({
   return (
     <div className="space-y-4">
       <div className="p-2.5 rounded bg-background border border-primary/30 text-[11px] text-muted" role="note">
-        Educational demonstrations run on local Qiskit Aer. They do not submit jobs to quantum hardware; see each algorithm's scope note for toy or reduced examples.
+        Educational demonstrations run on local Qiskit Aer. They do not submit jobs to quantum hardware; see each algorithm&apos;s scope note for toy or reduced examples.
       </div>
       {/* Search + Difficulty Filters */}
       <div className="bg-panels border border-borders rounded-lg p-4 flex flex-wrap gap-3 items-center justify-between">
@@ -355,7 +355,7 @@ export function AlgorithmPlayground({
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     <div className="bg-background border border-borders rounded p-3">
                       <Histogram
-                        data={currentStep ? currentStep.probabilities : simOutput.simulation.ideal_probabilities}
+                        data={currentStep ? currentStep.probabilities : (simOutput.simulation.ideal_probabilities ?? {})}
                         title={
                           currentStep
                             ? `State Probabilities After Step ${currentStep.step} (${currentStep.gate.toUpperCase()})`

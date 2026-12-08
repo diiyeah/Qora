@@ -75,8 +75,8 @@ export function QuantumTutorPanel({
       if (!promptText) {
         setQuestion(q);
       }
-    } catch (err: any) {
-      setError(err?.message || 'Tutor request failed.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Tutor request failed.');
     } finally {
       setLoading(false);
     }
@@ -98,8 +98,8 @@ export function QuantumTutorPanel({
         use_llm: useLlm,
       });
       setExplainResult(res);
-    } catch (err: any) {
-      setError(err?.message || 'Step-by-step explanation failed.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Step-by-step explanation failed.');
     } finally {
       setLoading(false);
     }
@@ -123,8 +123,8 @@ export function QuantumTutorPanel({
         use_llm: useLlm,
       });
       setRepairResult(res);
-    } catch (err: any) {
-      setError(err?.message || 'Circuit verification / repair failed.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Circuit verification / repair failed.');
     } finally {
       setRepairLoading(false);
     }

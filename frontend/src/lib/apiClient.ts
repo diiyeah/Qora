@@ -24,7 +24,7 @@ export interface SimulateRequest {
   circuit: CircuitSchema;
   backend: string;
   shots: number;
-  noise?: any;
+  noise?: Record<string, unknown>;
 }
 
 export interface SimulateResponse {
@@ -32,7 +32,7 @@ export interface SimulateResponse {
   probabilities: Record<string, number>;
   ideal_probabilities?: Record<string, number>;
   statevector: Array<[number, number]>;
-  per_gate_states?: any;
+  per_gate_states?: Array<Array<{ theta: number; phi: number; r: number }>>;
   step_traces?: Array<{
     step: number;
     gate: string;
@@ -41,12 +41,12 @@ export interface SimulateResponse {
     probabilities: Record<string, number>;
     bloch_vectors: Array<{ theta: number; phi: number; r: number }>;
   }>;
-  metrics?: Record<string, any>;
+  metrics?: Record<string, unknown>;
   noise_analysis?: {
     hellinger_fidelity?: number;
     tvd?: number;
   } | null;
-  backend_info: any;
+  backend_info: Record<string, unknown>;
 }
 
 const apiClient = axios.create({
@@ -67,15 +67,15 @@ export const QuantumAPI = {
     try {
       const response = await apiClient.post('/execute-code', { code, framework, shots });
       return response.data;
-    } catch (error: any) {
-      if (error.response?.data?.error) {
+    } catch (error: unknown) {
+      if (axios.isAxiosError(error) && error.response?.data?.error) {
         throw error.response.data.error;
       }
       throw error;
     }
   },
   
-  convert: async (data: any, targetFormat: string) => {
+  convert: async (data: string | CircuitSchema, targetFormat: string) => {
     const payload = typeof data === 'string' ? { code: data, target_format: targetFormat } : { circuit: data, target_format: targetFormat };
     const response = await apiClient.post('/convert', payload);
     return response.data;

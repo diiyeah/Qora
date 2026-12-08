@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import Editor, { useMonaco } from '@monaco-editor/react';
+import Editor, { useMonaco, type OnMount } from '@monaco-editor/react';
 
 interface CodeEditorProps {
   code: string;
@@ -18,7 +18,7 @@ const SNIPPETS: Record<string, string> = {
 
 export function CodeEditor({ code, onChange, onRun, isLoading, errorLine, errorMessage }: CodeEditorProps) {
   const monaco = useMonaco();
-  const editorRef = useRef<any>(null);
+  const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
   const [framework, setFramework] = useState('qiskit');
 
   useEffect(() => {
@@ -41,7 +41,7 @@ export function CodeEditor({ code, onChange, onRun, isLoading, errorLine, errorM
     }
   }, [monaco, errorLine, errorMessage, code]);
 
-  const handleEditorDidMount = (editor: any) => {
+  const handleEditorDidMount: OnMount = (editor) => {
     editorRef.current = editor;
   };
 

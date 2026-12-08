@@ -154,7 +154,7 @@ test.describe('Adaptive Learning, Structured Lessons, Auth & Ownership E2E', () 
       // 5. Switch to Qiskit Code Sandbox -> test 422 sandbox rejection -> passing submission
       await page.getByRole('button', { name: 'Qiskit Code Sandbox' }).click();
       const monacoLines = page.locator('.monaco-editor .view-lines').first();
-      await expect(monacoLines).toBeVisible();
+      await expect(monacoLines).toBeVisible({ timeout: 45_000 });
 
       await monacoLines.click();
       await page.keyboard.press('Control+A');

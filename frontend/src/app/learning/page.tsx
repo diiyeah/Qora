@@ -238,9 +238,9 @@ export default function LearningMode() {
         if (!mounted) return;
         setActiveLearnerId(targetId);
         await loadLearnerData(targetId, curr);
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (mounted) {
-          setError(err?.message || 'Failed to load adaptive learning backend.');
+          setError(err instanceof Error ? err.message : 'Failed to load adaptive learning backend.');
         }
       } finally {
         if (mounted) setIsLoading(false);
@@ -259,8 +259,8 @@ export default function LearningMode() {
     setIsLoading(true);
     try {
       await loadLearnerData(learnerId);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to switch learner.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to switch learner.');
     } finally {
       setIsLoading(false);
     }
@@ -284,8 +284,8 @@ export default function LearningMode() {
       setNewLearnerId('');
       setNewDisplayName('');
       await loadLearnerData(created.learner_id);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to create learner profile.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to create learner profile.');
     } finally {
       setIsLoading(false);
     }
@@ -320,8 +320,8 @@ export default function LearningMode() {
         return [...prev, hintRes];
       });
       setRevealedHints(hintRes.hints_used_total);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to fetch progressive hint.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to fetch progressive hint.');
     } finally {
       setIsRequestingHint(false);
     }
@@ -337,8 +337,8 @@ export default function LearningMode() {
         activeLearnerId || undefined
       );
       setSolutionResponse(solRes);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to check solution availability.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to check solution availability.');
     } finally {
       setIsRevealingSolution(false);
     }
@@ -359,8 +359,8 @@ export default function LearningMode() {
       const updatedCurr = await AdaptiveAPI.getCurriculum(activeLearnerId);
       setCurriculum(updatedCurr);
       selectTask(record.challenge);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to generate validated challenge.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to generate validated challenge.');
     } finally {
       setIsGenerating(false);
     }
@@ -414,8 +414,8 @@ export default function LearningMode() {
       setAnalytics(refreshedDash);
       setReplayMetrics(refreshedEval);
       setLearners(refreshedList);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to submit attempt.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to submit attempt.');
     } finally {
       setIsSubmitting(false);
     }
@@ -431,8 +431,8 @@ export default function LearningMode() {
         seed: 42,
       });
       setExperiments(res);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to run Phase 3 experiments.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to run Phase 3 experiments.');
     } finally {
       setIsBenchmarking(false);
     }
