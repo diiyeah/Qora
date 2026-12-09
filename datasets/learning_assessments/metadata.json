@@ -1,0 +1,40 @@
+{
+  "dataset_name": "QORA Synthetic Quantum Learning Assessments",
+  "dataset_version": "1.0.0",
+  "schema_version": "qora.research.dataset.v1",
+  "record_count": 100,
+  "generation_date": "2026-12-07T13:38:21Z",
+  "provenance": "synthetic_original_assessment_bank_v1",
+  "data_category": "synthetic_benchmark",
+  "is_synthetic": true,
+  "generation_methodology": "Authored 100 original assessment items across beginner/intermediate/advanced levels and 5 question types; circuit-output predictions verified against live Qiskit Statevector amplitudes.",
+  "validation_methodology": "Checks option uniqueness, exact answer/index alignment, 3-step progressive hints, non-overlap against QORA's 21 challenges and 9 lessons, and Qiskit Statevector consistency.",
+  "licensing": "MIT",
+  "simulator_verification_status": "20/20 circuit-output prediction items verified via Qiskit Statevector",
+  "simulator_config": {
+    "backend": "qiskit_aer.AerSimulator+Statevector",
+    "shots": 1024,
+    "seed_base": 202606,
+    "max_tvd": 0.08,
+    "min_state_fidelity": 0.999
+  },
+  "intended_research_use": "Synthetic benchmark item bank and conceptual diagnostic coverage evaluation (NOT human learning gain measurement).",
+  "limitations": [
+    "Zero empirical human response telemetry (item difficulty is authored prior rather than IRT-calibrated on students).",
+    "Must NOT be used as evidence of human learning improvement in Experiment 4."
+  ],
+  "reproducibility": {
+    "seed": 202606,
+    "generator": "scripts/generate_research_datasets.py",
+    "validator": "scripts/validate_research_datasets.py",
+    "deterministic": true
+  },
+  "split_methodology": "Grouped 60/20/20 (train/validation/test) split by concept and learning-outcome cluster.",
+  "split_counts": {
+    "train": 60,
+    "validation": 20,
+    "test": 20
+  },
+  "unique_split_groups": 100,
+  "checksum_sha256": "5130ca61047ab5524e9124c16d9efa243fd3ecdfdea021c6a1ef6a7321358ad4"
+}

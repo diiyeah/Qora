@@ -2,11 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { Histogram } from './Charts';
 import { MetricsPanel, MetricsData } from './MetricsPanel';
 import { BlochSphere } from './BlochSphere';
-import type { SimulateResponse } from '../lib/apiClient';
+import type { CircuitSchema, SimulateResponse } from '../lib/apiClient';
 import { QuantumAPI } from '../lib/apiClient';
 
 interface ResultsPanelProps {
-  circuitSchema?: any; // To fetch metrics
+  circuitSchema?: CircuitSchema; // To fetch metrics
   results: SimulateResponse | null;
   isLoading: boolean;
   error: string | null;
@@ -61,7 +61,7 @@ export function ResultsPanel({ circuitSchema, results, isLoading, error }: Resul
           <h3 className="text-sm font-semibold text-slate-700 mb-2 uppercase tracking-wider">Gate-by-Gate Evolution</h3>
           
           <div className="flex gap-4 overflow-x-auto pb-4">
-            {results.per_gate_states[evolutionStep].map((qState: any, idx: number) => (
+            {results.per_gate_states[evolutionStep].map((qState: { theta: number; phi: number; r: number }, idx: number) => (
               <BlochSphere 
                 key={idx} 
                 qubitId={idx} 
@@ -71,6 +71,9 @@ export function ResultsPanel({ circuitSchema, results, isLoading, error }: Resul
               />
             ))}
           </div>
+          <p className="text-[10px] text-gray-500" role="note">
+            Bloch vectors are ideal statevector reductions from the simulator. Noise changes sampled counts, not these vectors.
+          </p>
           
           <div className="flex items-center gap-4 mt-2 bg-white p-3 rounded-lg border border-slate-200">
             <span className="text-sm text-slate-500">Step {evolutionStep}</span>

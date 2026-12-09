@@ -24,15 +24,30 @@ export interface SimulateRequest {
   circuit: CircuitSchema;
   backend: string;
   shots: number;
-  noise?: any;
+  noise?: Record<string, unknown>;
+  confirm_cloud_submission?: boolean;
 }
 
 export interface SimulateResponse {
   counts: Record<string, number>;
   probabilities: Record<string, number>;
+  ideal_probabilities?: Record<string, number>;
   statevector: Array<[number, number]>;
-  per_gate_states?: any;
-  backend_info: any;
+  per_gate_states?: Array<Array<{ theta: number; phi: number; r: number }>>;
+  step_traces?: Array<{
+    step: number;
+    gate: string;
+    qubits: number[];
+    params?: number[];
+    probabilities: Record<string, number>;
+    bloch_vectors: Array<{ theta: number; phi: number; r: number }>;
+  }>;
+  metrics?: Record<string, unknown>;
+  noise_analysis?: {
+    hellinger_fidelity?: number;
+    tvd?: number;
+  } | null;
+  backend_info: Record<string, unknown>;
 }
 
 const apiClient = axios.create({
@@ -60,7 +75,10 @@ export const normalizeCircuit = (circuit?: CircuitSchema): CircuitSchema | undef
 
 export const QuantumAPI = {
   simulate: async (data: SimulateRequest): Promise<SimulateResponse> => {
-    const response = await apiClient.post('/simulate', data);
+    const token = typeof window !== 'undefined' ? localStorage.getItem('qora_auth_token') : null;
+    const response = await apiClient.post('/simulate', data, {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
     return response.data;
   },
   
@@ -69,15 +87,15 @@ export const QuantumAPI = {
     try {
       const response = await apiClient.post('/execute-code', { code, framework, shots });
       return response.data;
-    } catch (error: any) {
-      if (error.response?.data?.error) {
+    } catch (error: unknown) {
+      if (axios.isAxiosError(error) && error.response?.data?.error) {
         throw error.response.data.error;
       }
       throw error;
     }
   },
   
-  convert: async (data: any, targetFormat: string) => {
+  convert: async (data: string | CircuitSchema, targetFormat: string) => {
     const payload = typeof data === 'string' ? { code: data, target_format: targetFormat } : { circuit: data, target_format: targetFormat };
     const response = await apiClient.post('/convert', payload);
     return response.data;

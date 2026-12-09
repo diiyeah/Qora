@@ -1,53 +1,23 @@
-import { NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { normalizeBackendName, normalizeCircuitForBackend, proxyJsonPost } from '@/lib/backendProxy';
 
-export async function POST(request: Request) {
-  try {
-    const body = await request.json();
-    
-    // Mock response for /simulate
-    const mockResponse = {
-      counts: {
-        "00": 512,
-        "11": 512
-      },
-      probabilities: {
-        "00": 0.5,
-        "11": 0.5
-      },
-      statevector: [
-        [0.70710678, 0],
-        [0, 0],
-        [0, 0],
-        [0.70710678, 0]
-      ],
-      per_gate_states: [
-        // Step 0: |00>
-        [
-          { theta: 0, phi: 0, r: 1 }, // q0
-          { theta: 0, phi: 0, r: 1 }, // q1
-        ],
-        // Step 1: H on q0 -> |+0>
-        [
-          { theta: Math.PI / 2, phi: 0, r: 1 }, // q0
-          { theta: 0, phi: 0, r: 1 },           // q1
-        ],
-        // Step 2: CX q0, q1 -> Bell state (entangled, mixed reduced state)
-        [
-          { theta: 0, phi: 0, r: 0 }, // q0 mixed
-          { theta: 0, phi: 0, r: 0 }, // q1 mixed
-        ]
-      ],
-      backend_info: {
-        name: body.backend || "mock_simulator",
-        shots: body.shots || 1024
-      }
-    };
-
-    return NextResponse.json(mockResponse);
-  } catch (error) {
-    return NextResponse.json(
-      { error: { type: "invalid_request", message: "Failed to parse request" } },
-      { status: 400 }
-    );
+export async function POST(req: NextRequest) {
+  const body = await req.json();
+  const authHeader = req.headers.get('authorization');
+  const extraHeaders = authHeader ? { Authorization: authHeader } : undefined;
+  const circuit = normalizeCircuitForBackend(body?.circuit);
+  if (!circuit) {
+    return proxyJsonPost('/v1/simulate', body, extraHeaders);
   }
+
+  const payload = {
+    circuit,
+    backend: normalizeBackendName(body?.backend),
+    shots: Number(body?.shots ?? 1024),
+    noise: body?.noise ?? null,
+    seed: body?.seed ?? null,
+    include_per_gate_states: body?.include_per_gate_states ?? true,
+    confirm_cloud_submission: body?.confirm_cloud_submission === true,
+  };
+  return proxyJsonPost('/v1/simulate/circuit', payload, extraHeaders);
 }

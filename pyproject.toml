@@ -10,29 +10,41 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115,<1",
-    "httpx>=0.28,<1",
     "pydantic>=2.10,<3",
     "qiskit>=2.0,<3",
     "qiskit-aer>=0.17,<0.18",
     "uvicorn>=0.34,<1",
 ]
 
+[project.optional-dependencies]
+postgres = [
+    "psycopg[binary]>=3.2,<4",
+    "sqlalchemy>=2.0,<3",
+]
+qbraid = [
+    "qbraid>=0.11,<1",
+]
+
 [dependency-groups]
 dev = [
+    "cirq>=1.3,<2",
+    "httpx>=0.28,<1",
     "jsonschema>=4.23,<5",
     "mypy>=1.15,<2",
+    "pennylane>=0.40,<1",
     "pytest>=8,<10",
     "types-jsonschema>=4.23",
 ]
 
 [tool.setuptools.packages.find]
-include = ["services*", "packages*"]
+include = ["services*", "packages*", "scripts*"]
 
 [tool.setuptools.package-data]
 "packages.schema" = ["*.json", "py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-ra"
 
 [tool.mypy]
@@ -40,6 +52,10 @@ strict = true
 files = ["services", "packages", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
-module = ["qiskit.*", "qiskit_aer.*", "cirq.*", "pennylane.*"]
+module = ["qiskit.*", "qiskit_aer.*", "cirq.*", "pennylane.*", "qbraid.*"]
 ignore_missing_imports = true
 
+
+[[tool.mypy.overrides]]
+module = ["psycopg.*", "sqlalchemy.*", "qbraid.*"]
+ignore_missing_imports = true

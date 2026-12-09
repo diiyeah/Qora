@@ -1,0 +1,40 @@
+{
+  "dataset_name": "QORA Synthetic Quantum Circuit Benchmark",
+  "dataset_version": "1.0.0",
+  "schema_version": "qora.research.dataset.v1",
+  "record_count": 100,
+  "generation_date": "2026-12-07T13:38:21Z",
+  "provenance": "synthetic_qora_aer_v1",
+  "data_category": "synthetic_benchmark",
+  "is_synthetic": true,
+  "generation_methodology": "Deterministic construction across 8 quantum algorithm families (Bell, GHZ, Teleportation, QFT, Deutsch-Jozsa, Grover, BV, QPE), verified end-to-end with Qiskit Statevector and seeded AerSimulator (1024 shots).",
+  "validation_methodology": "Verified gate counts/depth, OpenQASM 2.0 round-trip, state fidelity >= 0.999, measured TVD <= 0.08, unique IDs/circuits, and grouped lineage partitioning.",
+  "licensing": "MIT",
+  "simulator_verification_status": "100/100 circuits verified with AerSimulator and Statevector",
+  "simulator_config": {
+    "backend": "qiskit_aer.AerSimulator+Statevector",
+    "shots": 1024,
+    "seed_base": 202606,
+    "max_tvd": 0.08,
+    "min_state_fidelity": 0.999
+  },
+  "intended_research_use": "Algorithmic circuit simulation baseline, QASM conversion testing, and clean source circuits for fault injection.",
+  "limitations": [
+    "Synthetic benchmark suite (100 circuits, <= 5 qubits); does not represent noisy >20-qubit hardware workloads.",
+    "Not a substitute for real user-authored development lab workspaces."
+  ],
+  "reproducibility": {
+    "seed": 202606,
+    "generator": "scripts/generate_research_datasets.py",
+    "validator": "scripts/validate_research_datasets.py",
+    "deterministic": true
+  },
+  "split_methodology": "Lineage-grouped 60/20/20 (train/validation/test) split by unique source split_group_id.",
+  "split_counts": {
+    "train": 59,
+    "validation": 21,
+    "test": 20
+  },
+  "unique_split_groups": 100,
+  "checksum_sha256": "87cec61ae91f62ca5584e1f33d22ec05a8ca938f9a4d7d85b6345d545f829ce7"
+}

@@ -1,27 +1,55 @@
 """FastAPI application; run with uvicorn services.api.main:app."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+import time
 from typing import Any, Literal
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
-from packages.schema.ai import CircuitVerificationRequest, CircuitVerificationResponse
 from packages.schema.api import ErrorInfo, ErrorResponse, SimulationRequest, SimulationResult
-from services.api.ai import ai_router
-from services.api.ai.verification import CircuitVerificationEngine
-from services.api.errors import PlatformError
-from services.api.simulate import simulate_bell
-from packages.schema.models import Circuit
+from services.api.adaptive.auth import validate_auth_configuration
+from services.api.adaptive.router import adaptive_router
+from services.api.adaptive.storage import LearnerStorage
 from services.api.analyze.metrics import analyze_circuit
-from services.api.convert.qiskit import schema_to_qiskit
+from services.api.analyze.noise import evaluate_noise_sensitivity
+from services.api.convert.qiskit import qasm_to_schema, schema_to_code, schema_to_qiskit
+from services.api.errors import PlatformError
+from services.api.research.scheduler import RetentionScheduler
+from services.api.sandbox.execute import execute_sandboxed_code
+from services.api.simulate import simulate_bell
+from services.api.simulate import cirq_adapter, pennylane
+from services.api.simulate.runner import simulate_arbitrary_circuit
+from packages.schema.models import Circuit
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    validate_auth_configuration()
+    scheduler = RetentionScheduler()
+    await scheduler.start()
+    try:
+        yield
+    finally:
+        await scheduler.stop()
+
 
 app = FastAPI(
     title="Qora Quantum API",
     version="0.1.0",
-    description="Phase 1 quantum backend. Week 1 foundation.",
+    description="Quantum development, simulation, and Phase 3 adaptive learning API.",
+    lifespan=_lifespan,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 router = APIRouter()
 
@@ -40,7 +68,7 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     backend_error = any("backend" in issue["loc"] for issue in issues)
     error = ErrorInfo(
         type="backend_unavailable" if backend_error else "syntax",
-        message="Only the Aer backend is available in Week 1." if backend_error else "Invalid request.",
+        message="The selected backend is unavailable or invalid." if backend_error else "Invalid request.",
         details={"issues": [
             {"location": list(issue["loc"]), "message": issue["msg"], "type": issue["type"]}
             for issue in issues
@@ -48,8 +76,8 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     )
     return JSONResponse(status_code=422, content=ErrorResponse(error=error).model_dump(mode="json"))
 
-# Backend Registry
-BACKENDS = {
+# Backend definitions are combined with runtime availability at request time.
+BACKENDS: dict[str, dict[str, Any]] = {
     "aer": {
         "id": "aer",
         "name": "Aer Simulator",
@@ -59,31 +87,100 @@ BACKENDS = {
     },
     "pennylane_default.qubit": {
         "id": "pennylane_default.qubit",
-        "name": "PennyLane Default",
+        "name": "PennyLane default.qubit",
         "max_qubits": 20,
         "supports_statevector": True,
-        "supports_noise": False
+        "supports_noise": False,
+        "module": "pennylane",
+        "install_command": "python -m pip install pennylane",
     },
     "cirq_simulator": {
         "id": "cirq_simulator",
         "name": "Cirq Simulator",
         "max_qubits": 20,
         "supports_statevector": True,
-        "supports_noise": True
+        "supports_noise": True,
+        "module": "cirq",
+        "install_command": "python -m pip install cirq",
     },
     "qbraid_local": {
         "id": "qbraid_local",
-        "name": "qBraid Local / Cloud",
+        "name": "Local Aer (qBraid fallback)",
         "max_qubits": 20,
         "supports_statevector": True,
-        "supports_noise": True
-    }
+        "supports_noise": True,
+        "execution_mode": "local_aer_fallback",
+        "cloud_available": False,
+    },
+    "qbraid_cloud": {
+        "id": "qbraid_cloud",
+        "name": "qBraid Cloud Device",
+        "max_qubits": None,
+        "supports_statevector": False,
+        "supports_noise": False,
+        "execution_mode": "qbraid_cloud",
+        "cloud_available": True,
+        "module": "qbraid",
+        "install_command": "uv sync --locked --extra qbraid",
+    },
 }
 
 @router.get("/backends", tags=["backends"])
-def list_backends() -> dict[str, Any]:
-    """List all registered backends and their capabilities (Week 7)."""
-    return {"backends": list(BACKENDS.values())}
+def list_backends(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    """List registered backends and whether this API process can run them now."""
+    backends: list[dict[str, Any]] = []
+    installed_sdks = {
+        "cirq": getattr(cirq_adapter, "cirq", None),
+        "pennylane": getattr(pennylane, "qml", None),
+    }
+    for backend in BACKENDS.values():
+        result = {key: value for key, value in backend.items() if key not in {"module", "install_command"}}
+        module = backend.get("module")
+        available = module is None or installed_sdks.get(str(module)) is not None
+        if backend["id"] == "qbraid_cloud":
+            from services.api.simulate.qbraid_cloud import qbraid_cloud_available
+
+            available, reason = qbraid_cloud_available()
+            if available:
+                try:
+                    _require_qbraid_cloud_admin(authorization)
+                except PlatformError:
+                    available = False
+                    reason = "Cloud QPU execution is available to authenticated admin accounts only."
+            result["cloud_available"] = available
+            if reason:
+                result["unavailable_reason"] = reason
+        result["available"] = available
+        if not available:
+            if "unavailable_reason" not in result:
+                result["unavailable_reason"] = f"Optional dependency '{module}' is not installed."
+            if backend["id"] != "qbraid_cloud" or "SDK is not installed" in str(result["unavailable_reason"]):
+                result["install_command"] = backend["install_command"]
+        backends.append(result)
+    return {"backends": backends}
+
+
+def _require_qbraid_cloud_admin(authorization: str | None) -> None:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise PlatformError(
+            "syntax",
+            "Cloud QPU submissions require an authenticated admin account.",
+            status_code=401,
+        )
+    token = authorization[7:].strip()
+    if not token:
+        raise PlatformError("syntax", "Cloud QPU submissions require an authenticated admin account.", status_code=401)
+    user = LearnerStorage().get_user_from_token(token)
+    if user.role != "admin":
+        raise PlatformError("syntax", "Cloud QPU submissions require an authenticated admin account.", status_code=403)
+
+
+@router.get("/tutor/status", tags=["tutor"])
+def tutor_provider_status() -> dict[str, str | bool | None]:
+    """Report whether an optional external tutor provider is configured."""
+    from services.api.tutor.provider import get_llm_provider_status
+
+    return get_llm_provider_status()
 
 @app.exception_handler(HTTPException)
 async def http_error_handler(request: Request, exc: HTTPException) -> JSONResponse:
@@ -113,79 +210,269 @@ def health() -> HealthResponse:
 
 
 @router.post(
-    "/simulate", response_model=SimulationResult, tags=["simulation"],
+    "/simulate", response_model=SimulationResult | dict[str, Any], tags=["simulation"],
     responses={
         422: {"model": ErrorResponse},
         500: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
 )
-def simulate(request: SimulationRequest) -> SimulationResult:
-    """Run the fixed Bell circuit on Aer. General circuit input arrives in Week 2."""
-    return simulate_bell(shots=request.shots, seed=request.seed)
+def simulate(
+    request: SimulationRequest,
+    authorization: str | None = Header(default=None),
+) -> SimulationResult | dict[str, Any]:
+    """Run a supplied circuit; default to the Bell demo for older clients."""
+    if request.circuit is None:
+        if request.backend != "aer":
+            raise PlatformError("backend_unavailable", "The Bell demo supports only the Aer backend.", status_code=422)
+        return simulate_bell(shots=request.shots, seed=request.seed)
+    if request.backend == "qbraid_cloud":
+        _require_qbraid_cloud_admin(authorization)
+    return simulate_arbitrary_circuit(
+        request.circuit,
+        backend=request.backend,
+        shots=request.shots,
+        noise=request.noise,
+        seed=request.seed,
+        include_per_gate_states=request.include_per_gate_states,
+        confirm_cloud_submission=request.confirm_cloud_submission,
+    )
+
+
+class CircuitSimulationRequest(BaseModel):
+    circuit: Circuit
+    backend: str = "aer"
+    shots: int = 1024
+    noise: dict[str, Any] | None = None
+    seed: int | None = None
+    include_per_gate_states: bool = True
+    confirm_cloud_submission: bool = False
+
+
+def _maybe_log_dev_telemetry(
+    authorization: str | None,
+    *,
+    event_type: str,
+    circuit: Circuit | None = None,
+    backend: str | None = None,
+    execution_outcome: str = "success",
+    runtime_ms: float | None = None,
+) -> None:
+    """Persist structured development telemetry only for Bearer-authenticated callers."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return
+    token = authorization[7:].strip()
+    if not token:
+        return
+    try:
+        storage = LearnerStorage()
+        user = storage.get_user_from_token(token)
+        metrics = analyze_circuit(circuit)["metrics"] if circuit is not None else {}
+        storage.log_development_ai_event(
+            learner_id=user.learner_id,
+            event_type=event_type,
+            task_id=circuit.metadata.task_id if circuit is not None else None,
+            gate_count_before=int(metrics["total_gates"]) if "total_gates" in metrics else None,
+            depth_before=int(metrics["depth"]) if "depth" in metrics else None,
+            cnot_count_before=int(metrics["cnot_count"]) if "cnot_count" in metrics else None,
+            execution_outcome=execution_outcome,
+            backend=backend,
+            runtime_ms=runtime_ms,
+            provider=backend or "aer",
+        )
+    except Exception:
+        # Telemetry must never interfere with core simulation or error contracts.
+        return
+
+
+@router.post(
+    "/simulate/circuit",
+    tags=["simulation"],
+    responses={422: {"model": ErrorResponse}, 500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+)
+def simulate_circuit(
+    request: CircuitSimulationRequest,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Run an arbitrary validated Circuit on the selected quantum simulator with Bloch evolution."""
+    started = time.perf_counter()
+    try:
+        if request.backend == "qbraid_cloud":
+            _require_qbraid_cloud_admin(authorization)
+        out = simulate_arbitrary_circuit(
+            request.circuit,
+            backend=request.backend,
+            shots=request.shots,
+            noise=request.noise,
+            seed=request.seed,
+            include_per_gate_states=request.include_per_gate_states,
+            confirm_cloud_submission=request.confirm_cloud_submission,
+        )
+        _maybe_log_dev_telemetry(
+            authorization,
+            event_type="simulation",
+            circuit=request.circuit,
+            backend=request.backend,
+            execution_outcome="success",
+            runtime_ms=round((time.perf_counter() - started) * 1000.0, 3),
+        )
+        return out
+    except PlatformError as exc:
+        outcome = "timeout" if exc.error.type == "timeout" else "error"
+        _maybe_log_dev_telemetry(
+            authorization,
+            event_type="simulation",
+            circuit=request.circuit,
+            backend=request.backend,
+            execution_outcome=outcome,
+            runtime_ms=round((time.perf_counter() - started) * 1000.0, 3),
+        )
+        raise
+
+
+class SandboxExecuteRequest(BaseModel):
+    code: str
+    framework: str = "qiskit"
+    shots: int = 1024
+    backend: str = "aer"
+
+
+@router.post("/sandbox/execute", tags=["sandbox"])
+def sandbox_execute(
+    request: SandboxExecuteRequest,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Execute Qiskit code in the isolated sandbox and simulate the resulting circuit."""
+    started = time.perf_counter()
+    try:
+        raw = execute_sandboxed_code(request.code)
+        gates_raw = raw.get("gates", [])
+        normalized_gates = [
+            {
+                "name": str(g["name"]).lower(),
+                "qubits": list(g["qubits"]),
+                "params": [float(p) for p in g.get("params", [])],
+                "layer": int(g.get("layer", idx)),
+            }
+            for idx, g in enumerate(gates_raw)
+        ]
+        circuit = Circuit.model_validate(
+            {
+                "num_qubits": raw["num_qubits"],
+                "num_clbits": raw["num_clbits"],
+                "gates": normalized_gates,
+                "measurements": raw.get("measurements", []),
+                "metadata": {"framework": request.framework, "task_id": None},
+            }
+        )
+        sim_results = simulate_arbitrary_circuit(
+            circuit,
+            backend=request.backend,
+            shots=request.shots,
+            include_per_gate_states=True,
+        )
+        _maybe_log_dev_telemetry(
+            authorization,
+            event_type="sandbox_execution",
+            circuit=circuit,
+            backend=request.backend,
+            execution_outcome="success",
+            runtime_ms=round((time.perf_counter() - started) * 1000.0, 3),
+        )
+        return {"circuit": circuit.model_dump(mode="json"), "results": sim_results}
+    except PlatformError as exc:
+        outcome = (
+            "sandbox_violation"
+            if exc.error.type == "sandbox_violation"
+            else ("timeout" if exc.error.type == "timeout" else "error")
+        )
+        _maybe_log_dev_telemetry(
+            authorization,
+            event_type="sandbox_execution",
+            circuit=None,
+            backend=request.backend,
+            execution_outcome=outcome,
+            runtime_ms=round((time.perf_counter() - started) * 1000.0, 3),
+        )
+        raise
 
 
 class AnalyzeRequest(BaseModel):
     circuit: Circuit
+    ideal_counts: dict[str, int] | None = None
+    noisy_counts: dict[str, int] | None = None
+    shots: int = 1024
+
 
 @router.post("/analyze", tags=["analysis"])
 def analyze(request: AnalyzeRequest) -> dict[str, Any]:
-    """Analyze a circuit and return its metrics (Week 5)."""
-    return analyze_circuit(request.circuit)
+    """Analyze a circuit and return its metrics and optional Hellinger noise sensitivity."""
+    result = analyze_circuit(request.circuit)
+    if request.ideal_counts is not None and request.noisy_counts is not None:
+        result["noise_sensitivity"] = evaluate_noise_sensitivity(
+            request.ideal_counts, request.noisy_counts, request.shots
+        )
+    return result
 
 
 class ConvertRequest(BaseModel):
     circuit: Circuit | None = None
     code: str | None = None
+    qasm: str | None = None
     target_format: str
+
 
 @router.post("/convert", tags=["conversion"])
 def convert(request: ConvertRequest) -> dict[str, Any]:
-    """Convert between schema, QASM, and code representations (Week 4)."""
-    if request.target_format == 'qasm':
-        if not request.circuit:
-            raise HTTPException(status_code=400, detail="circuit is required for QASM export")
-        qc = schema_to_qiskit(request.circuit)
-        # Using qasm2 for compatibility if qasm3 is not available
-        try:
-            from qiskit import qasm2
-            qasm_str = qasm2.dumps(qc)
-        except ImportError:
-            qasm_str = qc.qasm()
-        return {"converted": qasm_str}
-    
-    # Placeholder for other formats
-    return {"converted": "Not implemented"}
+    """Convert between Circuit schema, OpenQASM 2.0, and Qiskit Python code."""
+    fmt = request.target_format.lower()
+    if fmt == "qasm":
+        if request.circuit is None and request.code:
+            raw = execute_sandboxed_code(request.code)
+            circuit = Circuit.model_validate(
+                {
+                    "num_qubits": raw["num_qubits"],
+                    "num_clbits": raw["num_clbits"],
+                    "gates": [
+                        {
+                            "name": str(g["name"]).lower(),
+                            "qubits": list(g["qubits"]),
+                            "params": [float(p) for p in g.get("params", [])],
+                            "layer": int(g.get("layer", idx)),
+                        }
+                        for idx, g in enumerate(raw.get("gates", []))
+                    ],
+                    "measurements": raw.get("measurements", []),
+                    "metadata": {"framework": "qiskit", "task_id": None},
+                }
+            )
+        elif request.circuit is not None:
+            circuit = request.circuit
+        else:
+            raise HTTPException(status_code=400, detail="circuit or code is required for QASM export")
+        qc = schema_to_qiskit(circuit)
+        from qiskit import qasm2
+
+        return {"converted": qasm2.dumps(qc)}
+
+    if fmt == "code":
+        if request.circuit is None:
+            raise HTTPException(status_code=400, detail="circuit is required for code export")
+        return {"converted": schema_to_code(request.circuit)}
+
+    if fmt == "schema":
+        if request.qasm:
+            return {"converted": qasm_to_schema(request.qasm).model_dump(mode="json")}
+        if request.code:
+            raw = execute_sandboxed_code(request.code)
+            return {"converted": raw}
+        raise HTTPException(status_code=400, detail="qasm or code is required for schema export")
+
+    raise HTTPException(status_code=400, detail=f"Unsupported target_format '{request.target_format}'")
 
 
-circuits_router = APIRouter(
-    tags=["circuits"],
-    responses={
-        422: {"model": ErrorResponse},
-        500: {"model": ErrorResponse},
-        503: {"model": ErrorResponse},
-    },
-)
-
-
-@circuits_router.post("/verify", response_model=CircuitVerificationResponse)
-def verify_circuit_endpoint(request: CircuitVerificationRequest) -> CircuitVerificationResponse:
-    """Formally verify quantum circuit fidelity, TVD, and behavioral equivalence."""
-    return CircuitVerificationEngine.verify(
-        circuit=request.circuit,
-        reference_circuit=request.reference_circuit,
-        expected_behavior=request.expected_behavior,
-        expected_distribution=request.expected_distribution,
-        shots=request.shots,
-        seed=request.seed,
-    )
-
+router.include_router(adaptive_router)
 
 app.include_router(router, prefix="/v1")
 app.include_router(router, include_in_schema=False)
-app.include_router(ai_router, prefix="/api/ai")
-app.include_router(ai_router, prefix="/v1/ai", include_in_schema=False)
-app.include_router(circuits_router, prefix="/api/circuits")
-app.include_router(circuits_router, prefix="/v1/circuits", include_in_schema=False)
-
 

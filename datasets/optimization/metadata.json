@@ -1,0 +1,40 @@
+{
+  "dataset_name": "QORA Synthetic Quantum Circuit Optimization Benchmark",
+  "dataset_version": "1.0.0",
+  "schema_version": "qora.research.dataset.v1",
+  "record_count": 100,
+  "generation_date": "2026-12-07T13:38:21Z",
+  "provenance": "synthetic_optimization_benchmark_v1",
+  "data_category": "synthetic_benchmark",
+  "is_synthetic": true,
+  "generation_methodology": "Constructed 100 optimization benchmark cases (20 across each of 5 optimization categories) including valid reductions (75), minimal non-reducible no-ops (15), and negative-control behavior-changing baseline failures (10).",
+  "validation_methodology": "Checks exact unitary equivalence via Operator.equiv, verifies metric consistency, and guarantees behavior-changing candidates are never marked successful.",
+  "licensing": "MIT",
+  "simulator_verification_status": "100/100 optimization cases verified via Qiskit Operator equivalence checks",
+  "simulator_config": {
+    "backend": "qiskit_aer.AerSimulator+Statevector",
+    "shots": 1024,
+    "seed_base": 202606,
+    "max_tvd": 0.08,
+    "min_state_fidelity": 0.999
+  },
+  "intended_research_use": "Experiment 3 optimization efficacy and safety guard verification.",
+  "limitations": [
+    "2- to 3-qubit logical algebraic patterns rather than large NISQ routing topologies.",
+    "Synthetic benchmark targets rather than production circuit traces."
+  ],
+  "reproducibility": {
+    "seed": 202606,
+    "generator": "scripts/generate_research_datasets.py",
+    "validator": "scripts/validate_research_datasets.py",
+    "deterministic": true
+  },
+  "split_methodology": "Grouped 60/20/20 (train/validation/test) split by optimization source pattern lineage.",
+  "split_counts": {
+    "train": 60,
+    "validation": 20,
+    "test": 20
+  },
+  "unique_split_groups": 50,
+  "checksum_sha256": "f0f5c37534a3e95394142aebdf49bc78fb9905a2a41a2281cf494fba8d386def"
+}

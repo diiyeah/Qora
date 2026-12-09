@@ -1,0 +1,40 @@
+{
+  "dataset_name": "QORA Synthetic Quantum Misconceptions Dataset",
+  "dataset_version": "1.0.0",
+  "schema_version": "qora.research.dataset.v1",
+  "record_count": 100,
+  "generation_date": "2026-12-07T13:38:21Z",
+  "provenance": "synthetic_authored_misconception_v1",
+  "data_category": "synthetic_benchmark",
+  "is_synthetic": true,
+  "generation_methodology": "Authored 100 synthetic diagnostic scenarios across all 8 quantum domains covering QORA's misconception taxonomy plus explicit 'none' and 'insufficient_evidence' controls.",
+  "validation_methodology": "Validates required explanations, ground-truth consistency, explicit is_synthetic=true markers, zero student PII, optional embedded circuit validity, and grouped template splitting.",
+  "licensing": "MIT",
+  "simulator_verification_status": "Embedded circuits parse and simulate cleanly via Qiskit",
+  "simulator_config": {
+    "backend": "qiskit_aer.AerSimulator+Statevector",
+    "shots": 1024,
+    "seed_base": 202606,
+    "max_tvd": 0.08,
+    "min_state_fidelity": 0.999
+  },
+  "intended_research_use": "Synthetic diagnostic stress-testing and ontology coverage checks (never claimed as human student transcripts).",
+  "limitations": [
+    "Synthetic authored examples rather than empirical student misconceptions from classrooms.",
+    "Template lineage grouping keeps variants isolated across splits, but lexical diversity remains finite."
+  ],
+  "reproducibility": {
+    "seed": 202606,
+    "generator": "scripts/generate_research_datasets.py",
+    "validator": "scripts/validate_research_datasets.py",
+    "deterministic": true
+  },
+  "split_methodology": "Grouped 60/20/20 (train/validation/test) split by misconception scenario template group.",
+  "split_counts": {
+    "train": 59,
+    "validation": 22,
+    "test": 19
+  },
+  "unique_split_groups": 32,
+  "checksum_sha256": "bc0a6667adaa61fc666ecee83050f4b2e1e96cb24e4b8d82592832291908541b"
+}

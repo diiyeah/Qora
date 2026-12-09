@@ -1,52 +1,49 @@
-# Quantum Lab - Frontend (Member B)
+# Qora Frontend
 
-This directory contains the Next.js frontend application for the Quantum Lab project, built for Phase 1. 
+The frontend is a Next.js 15 application for the quantum development lab and adaptive learning experience. It uses the FastAPI backend for simulation, analysis, code execution, authentication, lessons, workspaces, tutoring, and research features.
 
-## Implemented Features
+## Development setup
 
-### Interactive Quantum Learning Platform & IDE
-- **App Shell & Layout**: Next.js 15 application with a responsive, dark-themed layout.
-- **Authentication**: Basic Login and Sign-up UI routes.
-- **Development Mode**: Integrated workspace housing both the Circuit Builder and the Code Editor.
-- **Workspace Persistence**: Mocked API endpoints to save the current workspace state (circuit, code, selected backend).
+From the repository root, install and start the Python API:
 
-### Quantum Circuit Builder
-- **Gate Palette & Canvas**: Drag-and-drop circuit builder using SVG.
-- **Supported Gates**: Supports adding/removing `h, x, y, z, s, t, rx, ry, rz, cx, swap` gates and measurements.
-- **Interactivity**: Ability to add/remove qubits, click gates to delete them, and input rotation parameters or target qubits via browser prompts.
-- **Snap-to-Grid**: Gates snap into discrete layers to maintain the schema matrix format.
-
-### Quantum Code Editor
-- **Monaco Editor**: Integrated `@monaco-editor/react` with Python syntax highlighting.
-- **Framework Selector**: Dropdown to switch between code snippet templates for Qiskit, PennyLane, and Cirq.
-- **Error Highlighting**: Integrates with structured backend errors to display red squiggly markers on specific lines of code.
-
-### Code-Circuit Synchronization & Export
-- **Two-way Sync**: Code automatically updates when building the circuit (via mock `/convert`), and the circuit updates when modifying code (via mock `/execute-code`).
-- **OpenQASM Export**: A one-click button to download the current circuit state as an `OPENQASM 2.0` file.
-
-### Multi-Backend Simulation Engine (UI)
-- **Backend Selector**: Dropdown populated from the API (Aer Simulator, PennyLane Default, Cirq, qBraid).
-- **Side-by-Side Comparison**: Ability to select a "Compare With" backend, rendering a split-screen view of results from two different backends simultaneously.
-- **Noise Simulation**: Toggle switch to inject depolarizing noise into the simulation payload.
-
-### Visualization Engine & Metrics
-- **Histograms**: Interactive bar charts built with `recharts` for Measurement Counts and Probabilities.
-- **Statevector View**: Formatted table displaying the final statevector's real and imaginary amplitudes.
-- **Metrics Panel**: Displays Qubit count, Circuit Depth, Total Gates, CNOT count, and Gate-type breakdown.
-- **Bloch Sphere & Evolution**: Custom SVG Bloch spheres for each qubit showing the state vector and calculating purity for entangled/mixed states. A slider allows scrubbing through the circuit's gate-by-gate state evolution.
-
-### Accessibility
-- **ARIA Integration**: Added ARIA labels, roles, and keyboard navigation to the interactive SVG Circuit Canvas.
-
-## Outstanding Items / Not Yet Implemented
-* **Component & Integration Tests**: Playwright end-to-end tests and unit tests for the React components have not been written yet.
-* **Real Backend Integration**: The application currently relies on Next.js Route Handler mocks (`/api/simulate`, `/api/convert`, etc.) and is ready to be pointed to Member A's actual FastAPI backend.
-
-## Getting Started
-
-```bash
-npm install
-npm run dev
+```shell
+uv sync --locked
+uv run --locked uvicorn services.api.main:app --reload --host 127.0.0.1 --port 8000
 ```
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+
+In another terminal, install the locked JavaScript dependencies and start Next.js:
+
+```shell
+npm --prefix frontend ci
+npm --prefix frontend run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000). The frontend uses `QORA_API_URL=http://127.0.0.1:8000` by default; set `QORA_API_URL` when the API runs elsewhere.
+
+## Current features
+
+- **Development Lab**: drag-and-drop circuit builder, 16-gate shared schema, code editor, simulator results, noise controls, backend comparison, OpenQASM export, saved workspaces, and verified repair preview.
+- **Adaptive Learning**: structured lessons, quizzes, challenges, progressive hints, learner progress, and analytics.
+- **Algorithm and visualization demos**: nine simulator-backed visual experiments and eight educational algorithm examples. These run against local simulation; they do not submit jobs to quantum hardware.
+- **Authentication and tutoring**: login/signup, authenticated API proxies, deterministic tutor responses, and optional external LLM phrasing when configured.
+- **Research views**: consent-aware, pseudonymized exports and experiment tools are provided by the backend; exports can still carry re-identification risk.
+
+Next.js route handlers forward requests to FastAPI. They are API proxies, not static mock implementations. The API reports optional backends as unavailable when their SDK is missing from the runtime environment.
+
+## Checks
+
+```shell
+npm --prefix frontend run lint
+npm --prefix frontend run typecheck
+npm --prefix frontend run typecheck:e2e
+npm --prefix frontend run test:unit
+npm --prefix frontend run build
+```
+
+ESLint uses `eslint-config-next` through `frontend/.eslintrc.json`. Browser tests use Chromium and a production build. Build first, then run:
+
+```shell
+npm --prefix frontend run test:e2e
+```
+
+The E2E setup starts its own FastAPI and Next.js processes and stops them after the run. Keep ports 3000 and 8000 free. The current suite covers its listed workflows; it does not establish behavior for every browser, backend SDK, deployment, or hardware device. See the repository [README](../README.md) for the test coverage list and known limits.

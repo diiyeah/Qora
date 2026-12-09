@@ -15,4 +15,10 @@ dist/
 
 frontend/node_modules/
 frontend/.next/
+frontend/playwright-report/
+frontend/test-results/
+frontend/tsconfig.tsbuildinfo
 pytest-cache-files-*/
+data/*.db
+data/*.db-wal
+data/*.db-shm

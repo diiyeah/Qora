@@ -1,174 +1,170 @@
-# QORA – AI-Powered Quantum Computing Platform
+# QORA — AI-Powered Quantum Computing Development, Optimization & Adaptive Learning Platform
 
-> **An execution-grounded quantum development, optimization, and adaptive learning environment.**
-
-QORA pairs deterministic quantum simulators (`Qiskit Aer`, `PennyLane`, `Cirq`, `qBraid`) with execution-grounded AI copilot capabilities, preventing hallucinated reasoning by forcing the AI to execute, verify, and ground all quantum diagnostics and repairs in real simulated physics.
+QORA is a full-stack quantum computing development environment and adaptive learning platform. It combines a visual circuit builder, a Monaco-based Qiskit code editor, multi-backend quantum simulation, an AST- and process/container-isolated Python sandbox, a simulator-grounded AI tutor with verified circuit repair, and a mastery-driven adaptive learning engine.
 
 ---
 
-## Architecture & Project Status
+## System Architecture
 
-### Phase 1: Core Engine Foundation (Weeks 1–8) – COMPLETED
-- **FastAPI Backend & Quantum Adapters**: Unified JSON circuit representation with bidirectional converters for Qiskit, OpenQASM 2.0, PennyLane, and Cirq.
-- **Multi-Backend Execution Engine**: AerSimulator, PennyLane default.qubit, Cirq simulator, and qBraid with noise models and per-gate intermediate state tracking.
-- **Contract & Validation**: Strict Pydantic v2 schemas, JSON Schema generation, and structured HTTP error envelopes.
+```mermaid
+flowchart TB
+    subgraph Client["Frontend — Next.js 15 (TypeScript / React)"]
+        UI_DEV["Development Lab<br/>(Circuit Builder, Monaco Editor, Bloch/Metrics)"]
+        UI_LEARN["Adaptive Learning Hub<br/>(Lessons, Challenges, Hints, Progress)"]
+        UI_VIS["Visual Lab & Algorithm Playground<br/>(8 Interactive Demos)"]
+        UI_AUTH["Auth & Workspaces<br/>(JWT Session, Saved Circuits)"]
+        PROXY["Next.js API Proxy Routes<br/>(/api/simulate, /api/execute-code, /api/adaptive/*)"]
+    end
 
-### Phase 2: Execution-Grounded AI Copilot (Weeks 9–16) – COMPLETED
-All 8 milestones of Phase 2 are implemented, fully tested, and strictly typed:
+    subgraph Backend["Backend — FastAPI (Python 3.11+)"]
+        API["FastAPI Router & Auth/Ownership<br/>(JWT, Role Checks, Rate Limiting)"]
+        SIM["Simulation Runner<br/>(Qiskit Aer, Cirq, PennyLane, qBraid)"]
+        SBX["Code Sandbox<br/>(AST Allowlist + OS Limits / Docker)"]
+        TUTOR["AI Tutor & Verified Repair<br/>(Deterministic Grounded + Optional LLM)"]
+        ADAPT["Adaptive Engine<br/>(Rule-Based + BKT Mastery)"]
+        RES["Research Pipeline<br/>(Experiments 1–4 & Dataset Validator)"]
+    end
 
-| Milestone | Week | Focus Area | Status | Key Deliverables |
-|---|---|---|---|---|
-| **M1** | Week 9 | AI Foundation & LLM Layer | ✅ **Done** | `LLMProvider`, `CircuitContextBuilder`, `ToolRegistry`, deterministic quantum tools |
-| **M2** | Week 10 | Error Detection & Diagnosis | ✅ **Done** | `QuantumDiagnosticsEngine` classifying across 9 quantum error categories |
-| **M3** | Week 11 | Copilot UI & NL Generation | ✅ **Done** | Next.js 3-pane IDE, `NaturalLanguageCircuitGenerator` with behavioral checks |
-| **M4** | Week 12 | Repair Proposals & Diffs | ✅ **Done** | `QuantumCircuitRepairEngine`, structured `RepairAction` list, unified code diffs |
-| **M5** | Week 13 | Verification Workflow | ✅ **Done** | `CircuitVerificationEngine`, state fidelity ($F \ge 0.95$), distribution TVD ($\le 0.08$) |
-| **M6** | Week 14 | AI Circuit Optimization | ✅ **Done** | `CircuitOptimizerEngine`, self-inverse & CNOT cancellation, rotation combining |
-| **M7** | Week 15 | Benchmark Evaluation | ✅ **Done** | `BenchmarkDatasetGenerator` (6 fault types), `BenchmarkEvaluator`, `run_benchmarks.py` |
-| **M8** | Week 16 | Integration & Documentation | ✅ **Done** | Full end-to-end integration test suite (`tests/test_phase2_e2e.py`), Docker Compose |
+    subgraph Data["Persistence & Execution"]
+        DB[("SQLite / PostgreSQL<br/>(Learners, Attempts, Mastery, Workspaces)")]
+        DOCKER["Ephemeral Docker Sandbox<br/>(--network=none, --read-only)"]
+        DATASETS["5 Synthetic Research Datasets<br/>(600 Records)"]
+    end
 
----
-
-## AI Copilot Endpoints
-
-All AI Copilot endpoints are mounted at `/api/ai/*` (with versioned aliases at `/v1/ai/*`):
-
-| Method | Endpoint | Purpose | Request Schema | Response Schema |
-|---|---|---|---|---|
-| `POST` | `/api/ai/chat` | Execution-grounded reasoning chat | `AIChatRequest` | `AIChatResponse` |
-| `POST` | `/api/ai/analyze` | Structural & behavioral circuit analysis | `AIAnalyzeRequest` | `AIAnalyzeResponse` |
-| `POST` | `/api/ai/diagnose` | Detect & classify errors across 9 categories | `AIDiagnoseRequest` | `AIDiagnoseResponse` |
-| `POST` | `/api/ai/generate` | Synthesize & verify circuit from NL prompt | `AIGenerateRequest` | `AIGenerateResponse` |
-| `POST` | `/api/ai/repair` | Propose structured repair actions & code diff | `AIRepairRequest` | `AIRepairResponse` |
-| `POST` | `/api/ai/optimize` | Reduce depth, gates, CNOTs + equivalence check | `AIOptimizeRequest` | `AIOptimizeResponse` |
-| `POST` | `/api/circuits/verify` | Formal verification (fidelity & TVD) | `CircuitVerificationRequest` | `CircuitVerificationResponse` |
-
----
-
-## Core Grounding Principles
-
-1. **Execution Grounding Over Prediction**:
-   The LLM is never allowed to guess simulation counts or quantum statevectors. All behavioral claims are verified by invoking the deterministic quantum backend (`AerSimulator`).
-2. **Strict Bit Ordering Convention**:
-   Qiskit stores classical bitstrings with wire 0 on the right. QORA systematically reverses bitstrings `[::-1]` across simulation, counts, and statevectors so **wire 0 is always the leftmost bit** (`10` means an X gate on wire 0).
-3. **Formal Verification Guardrails**:
-   Every proposed repair or optimization must pass quantum state fidelity verification ($F = |\langle \psi | \phi \rangle|^2 \ge 0.95$) and Total Variation Distance ($TVD = \frac{1}{2}\sum |P(x) - Q(x)| \le 0.08$) before being applied to the circuit.
-4. **9 Quantum Programming Defect Categories**:
-   - `syntax`: Malformed syntax or non-compiling source code.
-   - `invalid_gate`: Non-unitary or unsupported gate operations.
-   - `qubit_mapping`: Inverted control/target wires on multi-qubit entangling gates.
-   - `measurement`: Dropped measurements, missing classical registers, or clbit collision.
-   - `gate_ordering`: Non-commuting gate order inversions (e.g., CNOT before superposition).
-   - `parameter`: Degenerate rotation parameters or incorrect rotation angles.
-   - `algorithmic`: Missing essential gates required for algorithm correctness.
-   - `expected_output`: State probability divergence from target distribution.
-   - `conceptual_misconception`: Misinterpreting quantum operations (e.g., measuring before entangling).
-
----
-
-## Benchmark Evaluation Results (Section 9.2)
-
-QORA includes an automated fault injection utility (`services/api/ai/benchmark_dataset.py`) implementing the 6 canonical fault types from the platform specification:
-1. `remove_gate`
-2. `replace_gate`
-3. `change_parameter`
-4. `change_qubit_mapping`
-5. `reorder_gates`
-6. `remove_measurement`
-
-Run the evaluation benchmark:
-```shell
-python scripts/run_benchmarks.py
+    UI_DEV & UI_LEARN & UI_VIS & UI_AUTH --> PROXY
+    PROXY -->|"Forwards Authorization & JSON"| API
+    API --> SIM
+    API --> SBX
+    API --> TUTOR
+    API --> ADAPT
+    API --> RES
+    SBX -->|"QORA_SANDBOX_MODE=docker"| DOCKER
+    ADAPT & API --> DB
+    RES --> DATASETS
 ```
 
-### Benchmark Summary (Held-Out Evaluation Split)
-- **Dataset Size**: 36 fault-injected quantum circuits across 6 base algorithms.
-- **Generation Equivalence Rate**: **100.0%** (valid schema, simulation success, and equivalence).
-- **Repair Semantic Correctness Rate**: **100.0%** (all proposed repairs compile and simulate without error).
-- **Optimization Equivalence Rate**: **100.0%** (fidelity preserved across all optimizations).
-- **Average Gate Reduction on Redundant Circuits**: **65.8%**.
-- **Overall Grounded Composite Score**: **68.8%**.
+---
+
+## Implementation & Verification Flow
+
+```mermaid
+flowchart LR
+    A["User Circuit / Qiskit Code"] --> B["AST Allowlist & Schema Validation"]
+    B -->|"Valid"| C["Isolated Execution<br/>(Subprocess / Docker)"]
+    C --> D["Qiskit Aer / Cirq / PennyLane"]
+    D --> E["Statevector, Counts & Metrics"]
+    E --> F["Verified Repair & Diagnosis"]
+    F -->|"Passes Semantic + Task Checks"| G["Apply Repair / Update Mastery"]
+```
 
 ---
 
-## Repository Structure
+## Key Features
+
+### 1. Quantum Development Lab (`/development`)
+- **Visual Circuit Builder**: Drag-and-drop gate palette (`h`, `x`, `y`, `z`, `s`, `sdg`, `t`, `tdg`, `rx`, `ry`, `rz`, `p`, `cx`, `cz`, `swap`, `ccx`, `measure`) with undo/redo history.
+- **Monaco Code Editor**: Bidirectional sync between visual circuits and Qiskit Python code, plus OpenQASM 2.0 export.
+- **Multi-Backend Simulation & Comparison**:
+  - **Qiskit Aer (`aer_simulator`)**: Primary verified backend with statevector, shot counts, per-gate Bloch vectors, and depolarizing noise.
+  - **PennyLane (`pennylane_default.qubit`)**: Optional SDK supporting `default.qubit` and `default.mixed` depolarizing noise channels.
+  - **Cirq (`cirq_simulator`)**: Optional SDK for circuit conversion and simulation.
+  - **qBraid (`qbraid_local` / Cloud)**: Local Aer fallback and configurable cloud job submission (`services/api/simulate/qbraid_cloud.py`).
+- **Results & Visualization**: Measurement histograms, statevector amplitudes, circuit depth/CNOT metrics, Hellinger fidelity, and Total Variation Distance (TVD).
+
+### 2. Simulator-Grounded AI Tutor & Verified Repair
+- **Circuit-Aware Explanations**: Grounded in live simulator statevectors, probabilities, and circuit metrics.
+- **Verified Repair & Optimization**: Proposes circuit repairs/optimizations with before/after metrics, semantic equivalence checks, and task-specific grading. Unverified proposals cannot be auto-applied.
+- **Deterministic Fallback**: Operates deterministically when external LLM providers are unavailable, rate-limited, or unconfigured.
+
+### 3. Adaptive Learning & Mastery (`/learning`)
+- **Structured Lessons & Interactive Challenges**: Curated quantum computing curriculum with progressive hints and solution reveals.
+- **Mastery Tracking**: Combines transparent rule-based adaptation with Bayesian Knowledge Tracing (BKT).
+- **Authentication & Ownership**: JWT-based learner/instructor/researcher roles, invite-code registration, and strict resource ownership enforcement.
+
+### 4. Sandboxed Code Execution (`services/api/sandbox/execute.py`)
+- **Defense-in-Depth**: Static AST allowlisting, environment secret stripping, wall-clock timeouts, and temp-directory cleanup.
+- **OS Isolation**: Windows Job Objects (`ActiveProcessLimit`, `KILL_ON_JOB_CLOSE`) and POSIX `rlimit` CPU/memory caps.
+- **Container Mode**: Optional `QORA_SANDBOX_MODE=docker` runs code in ephemeral `--network=none --read-only --cap-drop=ALL` containers.
+- See [SANDBOX_SECURITY.md](docs/SANDBOX_SECURITY.md) for the threat model and residual risks.
+
+### 5. Research Pipeline & Synthetic Datasets
+- **5 Synthetic Datasets (600 records)**: Quantum circuits, circuit errors, optimization benchmarks, misconceptions, and learning assessments.
+- **Leakage-Free Evaluation**: Experiment 1 independently predicts fault categories from circuit structure and execution evidence without ground-truth label leakage.
+- **Honest Scope**: All 600 records are synthetic benchmarks; they validate algorithmic behavior and do **not** replace IRB-approved human-participant educational studies.
+
+---
+
+## Project Structure
 
 ```text
-├── data/
-│   └── benchmarks/             # Pre-generated benchmark datasets & evaluation reports
-├── frontend/                   # Next.js 14 App Router (Tailwind CSS, Monaco, Circuit Canvas)
-│   ├── src/
-│   │   ├── app/development/   # 3-Pane Quantum IDE workspace
-│   │   ├── components/         # AICopilotPanel (Generator, Chat, Diagnose, Repair, Optimize)
-│   │   └── lib/apiClient.ts    # Frontend API client with circuit payload normalization
-├── packages/
-│   └── schema/                 # Shared Pydantic v2 schemas and JSON contracts
-├── scripts/
-│   └── run_benchmarks.py       # Benchmark evaluation CLI runner
-├── services/
-│   └── api/
-│       ├── ai/                 # Orchestrator, context builder, diagnostics, repair, optimizer
-│       ├── convert/            # Quantum circuit converters (Qiskit, Cirq, OpenQASM)
-│       ├── tools/              # Deterministic tool registry and circuit operations
-│       └── main.py             # FastAPI entrypoint
-├── tests/                      # Pytest suite (133+ unit and E2E integration tests)
-├── docker-compose.yml          # Containerized API & Web configuration
-└── pyproject.toml              # Locked dependencies (Python 3.13, Qiskit 2.5.2, Aer 0.17.2)
+Qora/
+├── .github/workflows/
+│   ├── backend.yml          # Python 3.11 & 3.13 CI + Docker E2E
+│   └── frontend.yml         # ESLint, TypeScript, Unit Tests, Build & Playwright E2E
+├── datasets/                # 5 synthetic research datasets (600 records)
+├── docs/
+│   ├── FINAL_TECHNICAL_AUDIT.md
+│   ├── QORA_FINAL_COMPLETION_REPORT.md
+│   ├── RESEARCH_EVALUATION.md
+│   └── SANDBOX_SECURITY.md
+├── frontend/                # Next.js 15 + TypeScript + Tailwind + Playwright
+│   ├── src/app/             # Pages & API proxy routes
+│   ├── src/components/      # CircuitCanvas, CodeEditor, ResultsPanel, Tutor, etc.
+│   └── tests/               # Unit tests & Playwright E2E specs
+├── packages/                # Shared schemas & schema export check
+├── scripts/                 # Auth bootstrap, retention worker, API smoke tests
+├── services/api/            # FastAPI app, adaptive engine, sandbox, simulators, research
+└── tests/                   # Backend pytest suite (unit, security, API, research)
 ```
 
 ---
 
-## Quickstart & Local Development
+## Quick Start
 
-### 1. Prerequisites
-- Python 3.11+ (Python 3.13 recommended)
-- Node.js 18+ (Node.js 20 recommended)
+### Prerequisites
+- Python `3.11+` and [`uv`](https://docs.astral.sh/uv/)
+- Node.js `20+` / `22` and `npm`
 
-### 2. Backend Setup
-```powershell
-# Create virtual environment and install locked dependencies
-python -m uv sync --locked
-
-# Start FastAPI backend with hot reloading
-.\.venv\Scripts\uvicorn.exe services.api.main:app --reload --host 127.0.0.1 --port 8000
+### 1. Backend Setup
+```bash
+uv sync --locked
+uv run uvicorn services.api.main:app --host 127.0.0.1 --port 8000
 ```
-Backend API documentation is available at:
-- Swagger UI: `http://127.0.0.1:8000/docs`
-- ReDoc: `http://127.0.0.1:8000/redoc`
+API docs: `http://127.0.0.1:8000/docs`
 
-### 3. Frontend Setup
-```powershell
+### 2. Frontend Setup
+```bash
 cd frontend
-npm install
-npm run dev
+npm ci
+npm run build
+npm run start -- -H 127.0.0.1 -p 3000
 ```
-Open `http://localhost:3000/development` in your browser to access the 3-Pane Quantum IDE with the integrated AI Copilot Panel.
+Web app: `http://127.0.0.1:3000`
 
----
-
-## Test Suite & Quality Verification
-
-```powershell
-# Run complete pytest suite (133+ passing tests)
-.\.venv\Scripts\pytest.exe
-
-# Strict Mypy type-checking (0 errors across 57 source files)
-.\.venv\Scripts\mypy.exe packages services tests scripts
-
-# Frontend TypeScript verification
-npx --prefix frontend tsc --project frontend/tsconfig.json --noEmit
-
-# Run benchmark evaluation suite
-.\.venv\Scripts\python.exe scripts/run_benchmarks.py
+### 3. Docker Compose
+```bash
+docker compose up --build --detach --wait
 ```
 
 ---
 
-## Docker Deployment
+## Testing & Verification
 
-Run both the FastAPI backend and Next.js frontend with Docker Compose:
-```shell
-docker compose up --build
+### Backend
+```bash
+uv run mypy
+uv run mypy --platform linux
+uv run python -m packages.schema.export --check
+uv run pytest
 ```
-- Frontend: `http://127.0.0.1:3000`
-- Backend API: `http://127.0.0.1:8000`
+
+### Frontend
+```bash
+cd frontend
+npm run lint
+npm run typecheck
+npm run typecheck:e2e
+npm run test:unit
+npm run build
+npm run test:e2e
+```

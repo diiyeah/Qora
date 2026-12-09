@@ -6,14 +6,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never \
+    QORA_DB_PATH=/app/data/qora.db \
     PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 COPY packages ./packages
 COPY services ./services
-RUN uv sync --locked --no-dev --no-editable \
-    && useradd --create-home --uid 10001 appuser
+COPY scripts ./scripts
+RUN uv sync --locked --no-dev --extra postgres --no-editable \
+    && useradd --create-home --uid 10001 appuser \
+    && mkdir -p /app/data \
+    && chown -R appuser:appuser /app/data
 
 USER appuser
 EXPOSE 8000

@@ -1,12 +1,26 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { getBackendBaseUrl } from '@/lib/backendProxy';
 
-export async function GET() {
-  return NextResponse.json({
-    backends: [
-      { id: "aer_simulator", name: "Aer Simulator", max_qubits: 30, supports_statevector: true, supports_noise: true },
-      { id: "pennylane_default.qubit", name: "PennyLane Default", max_qubits: 20, supports_statevector: true, supports_noise: false },
-      { id: "cirq_simulator", name: "Cirq Simulator", max_qubits: 20, supports_statevector: true, supports_noise: true },
-      { id: "qbraid_local", name: "qBraid Local", max_qubits: 20, supports_statevector: true, supports_noise: true },
-    ]
-  });
+export async function GET(req: NextRequest) {
+  const targetUrl = `${getBackendBaseUrl()}/v1/backends`;
+  try {
+    const authHeader = req.headers.get('authorization');
+    const response = await fetch(targetUrl, {
+      cache: 'no-store',
+      headers: authHeader ? { Authorization: authHeader } : undefined,
+    });
+    const text = await response.text();
+    const parsed = text ? JSON.parse(text) : { backends: [] };
+    return NextResponse.json(parsed, { status: response.status });
+  } catch (error) {
+    return NextResponse.json(
+      {
+        error: {
+          type: 'backend_unavailable',
+          message: `Failed to fetch backends from ${targetUrl}: ${error instanceof Error ? error.message : String(error)}`,
+        },
+      },
+      { status: 503 }
+    );
+  }
 }

@@ -2,33 +2,37 @@ import React from 'react';
 
 export interface BlochSphereProps {
   qubitId: number;
-  // A simplified state representation for the mock
-  theta: number; // polar angle 0 to PI
-  phi: number;   // azimuthal angle 0 to 2PI
-  r: number;     // length of the Bloch vector (purity)
+  /** Polar angle of the backend-derived single-qubit Bloch vector, in radians. */
+  theta: number;
+  /** Azimuthal angle of the backend-derived single-qubit Bloch vector, in radians. */
+  phi: number;
+  /** Bloch-vector length in [0, 1]; this is not itself the quantum-state purity. */
+  r: number;
 }
 
 export function BlochSphere({ qubitId, theta, phi, r }: BlochSphereProps) {
-  const isMixed = r < 0.99;
-  
-  // Calculate projected 2D coordinates for the vector tip
-  // 3D coords: x = r * sin(theta) * cos(phi), y = r * sin(theta) * sin(phi), z = r * cos(theta)
-  // For 2D SVG, we use a pseudo-isometric projection
+  const blochLength = Math.max(0, Math.min(1, r));
+  const purity = (1 + blochLength * blochLength) / 2;
+  const isMixed = blochLength < 0.99;
+
+  // Project the simulator-derived 3D reduced-state vector into this 2D SVG.
   const radius = 50;
-  
-  // Z axis is up/down, X and Y are diagonal
-  const x = Math.sin(theta) * Math.cos(phi) * r;
-  const y = Math.sin(theta) * Math.sin(phi) * r;
-  const z = Math.cos(theta) * r;
-  
-  // Map to 2D canvas (center at 60,60)
+  const x = Math.sin(theta) * Math.cos(phi) * blochLength;
+  const y = Math.sin(theta) * Math.sin(phi) * blochLength;
+  const z = Math.cos(theta) * blochLength;
   const cx = 60 + (x * 0.7 - y * 0.7) * radius;
   const cy = 60 - z * radius + (x * 0.3 + y * 0.3) * radius;
+  const vectorLabel = `Qubit ${qubitId} Bloch vector: x=${x.toFixed(2)}, y=${y.toFixed(2)}, z=${z.toFixed(2)}, length=${blochLength.toFixed(2)}, purity=${purity.toFixed(2)}. 2D projected view.`;
 
   return (
-    <div className="flex flex-col items-center p-2 bg-white border border-slate-200 rounded-lg">
-      <div className="text-sm font-semibold text-slate-700 mb-2">Qubit {qubitId}</div>
-      <svg width="120" height="120" className="overflow-visible">
+    <div
+      className="flex flex-col items-center p-2 bg-gray-900 border border-gray-700 rounded-lg"
+      role="img"
+      aria-label={vectorLabel}
+      data-testid={`bloch-sphere-${qubitId}`}
+    >
+      <div className="text-sm font-semibold text-gray-300 mb-2">Qubit {qubitId}</div>
+      <svg width="120" height="120" className="overflow-visible" aria-hidden="true">
         {/* Sphere wireframe */}
         <circle cx="60" cy="60" r={radius} fill="rgba(30, 58, 138, 0.2)" stroke="#4B5563" strokeWidth="1" />
         <ellipse cx="60" cy="60" rx={radius} ry={radius * 0.3} fill="none" stroke="#4B5563" strokeWidth="1" strokeDasharray="2 2" />
@@ -47,7 +51,7 @@ export function BlochSphere({ qubitId, theta, phi, r }: BlochSphereProps) {
       </svg>
       {isMixed && (
         <div className="mt-2 text-xs text-yellow-400 bg-yellow-900/30 px-2 py-1 rounded">
-          Mixed State (Purity: {r.toFixed(2)})
+          Mixed state · purity: {purity.toFixed(2)}
         </div>
       )}
     </div>
