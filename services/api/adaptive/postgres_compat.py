@@ -15,7 +15,13 @@ class PostgresConnection:
     """Expose the subset of sqlite connection APIs used by LearnerStorage."""
 
     def __init__(self, engine: Any) -> None:
+        from psycopg.rows import dict_row
+
         self._connection = engine.raw_connection()
+        if hasattr(self._connection, "driver_connection") and self._connection.driver_connection is not None:
+            self._connection.driver_connection.row_factory = dict_row
+        else:
+            self._connection.row_factory = dict_row
 
     def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> Any:
         pragma = re.fullmatch(r"\s*PRAGMA\s+table_info\((\w+)\)\s*;?\s*", sql, re.IGNORECASE)
@@ -70,7 +76,7 @@ def create_postgres_engine(url: str) -> Any:
         raise RuntimeError(
             "PostgreSQL support requires the optional dependencies; install with `uv sync --extra postgres`."
         ) from exc
-    return create_engine(url, pool_pre_ping=True, connect_args={"row_factory": dict_row})
+    return create_engine(url, pool_pre_ping=True)
 
 
 def _normalize_param(value: Any) -> Any:

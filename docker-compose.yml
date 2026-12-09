@@ -44,6 +44,8 @@ services:
       context: .
       dockerfile: services/api/Dockerfile
     command: ["python", "-m", "scripts.retention_worker"]
+    healthcheck:
+      disable: true
     depends_on:
       postgres:
         condition: service_healthy

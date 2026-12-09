@@ -232,7 +232,7 @@ def test_cirq_adapter_all_16_gates_and_bit_ordering(monkeypatch: pytest.MonkeyPa
     # Unsupported gate triggers clear invalid_gate error
     empty_params: list[float] = []
     bad_gate_circuit = circuit.model_copy(
-        update={"gates": [Gate.model_construct(name="unknown_x", qubits=[0], params=empty_params, layer=0)]}  # type: ignore[arg-type]
+        update={"gates": [Gate.model_construct(name="unknown_x", qubits=[0], params=empty_params, layer=0)]}
     )
     with pytest.raises(PlatformError) as exc_info:
         build_cirq_circuit(bad_gate_circuit, _FakeCirq)
