@@ -16,6 +16,7 @@ from packages.schema.api import ErrorInfo, ErrorResponse, SimulationRequest, Sim
 from services.api.adaptive.auth import validate_auth_configuration
 from services.api.adaptive.router import adaptive_router
 from services.api.adaptive.storage import LearnerStorage
+from services.api.ai.routes import router as ai_router, verification_router
 from services.api.analyze.metrics import analyze_circuit
 from services.api.analyze.noise import evaluate_noise_sensitivity
 from services.api.convert.qiskit import qasm_to_schema, schema_to_code, schema_to_qiskit
@@ -472,7 +473,10 @@ def convert(request: ConvertRequest) -> dict[str, Any]:
 
 
 router.include_router(adaptive_router)
+router.include_router(ai_router, prefix="/ai")
+router.include_router(verification_router)
 
 app.include_router(router, prefix="/v1")
+app.include_router(router, prefix="/api", include_in_schema=False)
 app.include_router(router, include_in_schema=False)
 

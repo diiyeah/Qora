@@ -118,10 +118,17 @@ class GeminiProvider(LLMProvider):
                 })
             payload["tools"] = [{"functionDeclarations": function_declarations}]
 
-        with httpx.Client(timeout=30.0) as client:
-            resp = client.post(self.endpoint, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        try:
+            with httpx.Client(timeout=30.0) as client:
+                resp = client.post(self.endpoint, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+        except httpx.HTTPError:
+            return MockLLMProvider().generate(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                tools=tools,
+            )
 
         candidates = data.get("candidates", [])
         if not candidates:

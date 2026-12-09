@@ -15,12 +15,22 @@ from packages.schema.ai import (
     AIOptimizeResponse,
     AIRepairRequest,
     AIRepairResponse,
+    CircuitVerificationRequest,
+    CircuitVerificationResponse,
 )
 from packages.schema.api import ErrorResponse
 from services.api.ai.orchestrator import AIOrchestrator
 
 router = APIRouter(
     tags=["ai-copilot"],
+    responses={
+        422: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+verification_router = APIRouter(
+    tags=["circuit-verification"],
     responses={
         422: {"model": ErrorResponse},
         500: {"model": ErrorResponse},
@@ -65,6 +75,12 @@ def ai_repair(request: AIRepairRequest) -> AIRepairResponse:
 def ai_optimize(request: AIOptimizeRequest) -> AIOptimizeResponse:
     """Optimize quantum circuit via gate cancellation, rotation combining, and equivalence verification."""
     return _orchestrator.optimize(request)
+
+
+@verification_router.post("/circuits/verify", response_model=CircuitVerificationResponse)
+def verify_circuit(request: CircuitVerificationRequest) -> CircuitVerificationResponse:
+    """Verify a circuit's execution, measurement distribution, and behavioral equivalence."""
+    return _orchestrator.verify(request)
 
 
 
