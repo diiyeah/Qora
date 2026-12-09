@@ -55,3 +55,7 @@ files = ["services", "packages", "tests", "scripts"]
 module = ["qiskit.*", "qiskit_aer.*", "cirq.*", "pennylane.*", "qbraid.*"]
 ignore_missing_imports = true
 
+
+[[tool.mypy.overrides]]
+module = ["psycopg.*", "sqlalchemy.*", "qbraid.*"]
+ignore_missing_imports = true
