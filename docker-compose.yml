@@ -24,8 +24,7 @@ services:
     environment:
       QORA_DB_PATH: /app/data/qora.db
       QORA_DATABASE_URL: postgresql://${POSTGRES_USER:-qora}:${POSTGRES_PASSWORD:-qora}@postgres:5432/${POSTGRES_DB:-qora}
-      QORA_RETENTION_SCHEDULER_ENABLED: ${QORA_RETENTION_SCHEDULER_ENABLED:-true}
-      QORA_RETENTION_INTERVAL_SECONDS: ${QORA_RETENTION_INTERVAL_SECONDS:-86400}
+      QORA_RETENTION_SCHEDULER_ENABLED: "false"
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     volumes:
@@ -38,6 +37,29 @@ services:
       - ALL
     pids_limit: 256
     mem_limit: 2g
+    init: true
+
+  retention-worker:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    command: ["python", "-m", "scripts.retention_worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      QORA_DB_PATH: /app/data/qora.db
+      QORA_DATABASE_URL: postgresql://${POSTGRES_USER:-qora}:${POSTGRES_PASSWORD:-qora}@postgres:5432/${POSTGRES_DB:-qora}
+      QORA_RETENTION_INTERVAL_SECONDS: ${QORA_RETENTION_INTERVAL_SECONDS:-86400}
+      QORA_RETENTION_DRY_RUN: ${QORA_RETENTION_DRY_RUN:-false}
+      QORA_RETENTION_INCLUDE_IMPORTED: ${QORA_RETENTION_INCLUDE_IMPORTED:-false}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    mem_limit: 512m
     init: true
 
 volumes:

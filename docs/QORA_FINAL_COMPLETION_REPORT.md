@@ -37,16 +37,16 @@
 | Feature | Classification | Notes |
 |---|---|---|
 | Qiskit Aer Simulation, Converter, Analyzer | Fully implemented and tested | Primary verified backend |
-| AST + OS Process Sandbox (`execute.py`) | Fully implemented and tested | Defense-in-depth; Docker isolation recommended for untrusted prod |
+| AST + OS Process Sandbox (`execute.py`) | Local and optional Docker modes implemented | Docker mode uses an ephemeral restricted container on a host Docker daemon; Compose does not expose the daemon socket; gVisor is optional/unverified |
 | Experiment 1-4 & 600-record Synthetic Datasets | Implemented but partially validated | Ground-truth leakage fixed; synthetic data, not human-participant studies |
 | Adaptive Learning & BKT Mastery | Implemented but partially validated | Synthetic benchmarks pass; real educational efficacy requires human study |
 | Auth, Ownership & Frontend Proxy | Fully implemented and tested | `Authorization` forwarding added to simulate & sandbox proxies |
 | Cirq & PennyLane Adapters | Implemented but partially validated | Optional SDKs; PennyLane does not implement noise |
-| qBraid Cloud Execution | Not implemented | Local Aer fallback only |
-| PostgreSQL Persistence | Not implemented | SQLite is active; PostgreSQL adapter not wired |
+| qBraid Cloud Execution | Opt-in SDK adapter implemented | Requires configured QPU, key, admin identity and explicit confirmation; synchronous polling only, no durable job resume; no hardware job was submitted during verification |
+| PostgreSQL Persistence | Opt-in adapter implemented | `QORA_DATABASE_URL` selects PostgreSQL; legacy SQLite data is not automatically migrated |
 
 ## 5. Remaining Limitations & Production-Readiness Assessment
 QORA is **research-prototype / local-staging ready**, not full multi-tenant production-ready without:
-1. Containerized/hypervisor sandbox isolation for untrusted code execution.
+1. A separately managed container sandbox worker for the Compose deployment; Docker/gVisor are not a hypervisor guarantee and Firecracker is not implemented.
 2. A production PostgreSQL persistence adapter.
 3. IRB/ethics-approved human-participant evaluation for educational efficacy claims.

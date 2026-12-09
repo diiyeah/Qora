@@ -85,6 +85,7 @@ from services.api.adaptive.mastery import (
     utc_now_iso,
 )
 from services.api.errors import PlatformError
+from services.api.adaptive.postgres_compat import PostgresConnection, create_postgres_engine
 
 DEFAULT_DB_PATH = Path("data/qora.db")
 
@@ -108,6 +109,23 @@ def get_db_path() -> str:
     return os.environ.get("QORA_DB_PATH", str(DEFAULT_DB_PATH))
 
 
+def get_database_url() -> str | None:
+    """Return the configured PostgreSQL URL, if present."""
+    url = os.environ.get("QORA_DATABASE_URL")
+    if not url:
+        return None
+    return _normalize_database_url(url)
+
+
+def _normalize_database_url(url: str) -> str:
+    # Accept the conventional SQLAlchemy psycopg URL as well as libpq URLs.
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+psycopg://", 1)
+    return url
+
+
 def _refresh_prerequisites_met(
     states: list[ConceptMasteryState],
     prereq_threshold: float = 0.60,
@@ -124,17 +142,41 @@ _MIGRATION_LOCK = threading.Lock()
 
 
 class LearnerStorage:
-    """Persistent SQLite storage with explicit schema migrations (v1-v6)."""
+    """Persistent SQLite or PostgreSQL storage with explicit schema migrations."""
 
     def __init__(self, db_path: str | Path | None = None) -> None:
-        self.db_path = str(db_path) if db_path is not None else get_db_path()
+        configured_url = get_database_url() if db_path is None else None
+        direct_value = str(db_path) if db_path is not None else None
+        self.database_url = (
+            _normalize_database_url(direct_value)
+            if direct_value is not None
+            and direct_value.startswith(("postgres://", "postgresql://", "postgresql+psycopg://"))
+            else configured_url
+        )
+        self.db_path = str(db_path) if db_path is not None and self.database_url is None else get_db_path()
+        self._postgres_engine: Any | None = (
+            create_postgres_engine(self.database_url) if self.database_url is not None else None
+        )
         self._memory_conn: sqlite3.Connection | None = None
-        if self.db_path != ":memory:":
+        if self.database_url is None and self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._run_migrations()
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self) -> Iterator[Any]:
+        if self.database_url is not None:
+            assert self._postgres_engine is not None
+            conn: Any = PostgresConnection(self._postgres_engine)
+            try:
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+            return
+
         if self.db_path == ":memory:":
             if self._memory_conn is None:
                 self._memory_conn = sqlite3.connect(":memory:", check_same_thread=False)
@@ -159,6 +201,9 @@ class LearnerStorage:
 
     def _run_migrations(self) -> None:
         with _MIGRATION_LOCK, self._connect() as conn:
+            if self.database_url is not None:
+                # Serialize schema changes across API workers/processes.
+                conn.execute("SELECT pg_advisory_xact_lock(743128019)")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS schema_migrations (

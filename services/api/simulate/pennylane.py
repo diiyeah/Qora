@@ -84,7 +84,7 @@ class PennyLaneAdapter(BackendAdapter):
         return {
             "max_qubits": 20,
             "supports_statevector": True,
-            "supports_noise": False,
+            "supports_noise": True,
             "supported_gates": list(PENNYLANE_SUPPORTED_GATES),
         }
 
@@ -97,16 +97,15 @@ class PennyLaneAdapter(BackendAdapter):
     ) -> dict[str, Any]:
         if qml is None:
             raise PlatformError("backend_unavailable", "PennyLane is not installed in the current environment.")
-        if noise:
-            raise PlatformError(
-                "backend_unavailable",
-                "PennyLane default.qubit adapter does not support noise models.",
-            )
+        dep1 = float((noise or {}).get("depolarizing_1q", 0.0) or 0.0)
+        dep2 = float((noise or {}).get("depolarizing_2q", 0.0) or 0.0)
+        use_noise = bool(noise) and (dep1 > 0.0 or dep2 > 0.0)
+        device_name = "default.mixed" if use_noise else "default.qubit"
 
         try:
-            dev = qml.device("default.qubit", wires=circuit.num_qubits, shots=shots, seed=seed)
+            dev = qml.device(device_name, wires=circuit.num_qubits, shots=shots, seed=seed)
         except TypeError:
-            dev = qml.device("default.qubit", wires=circuit.num_qubits, shots=shots)
+            dev = qml.device(device_name, wires=circuit.num_qubits, shots=shots)
 
         ordered_gates = [
             g for _, g in sorted(enumerate(circuit.gates), key=lambda pair: (pair[1].layer, pair[0]))
@@ -116,6 +115,12 @@ class PennyLaneAdapter(BackendAdapter):
         def qnode_circuit() -> Any:
             for gate in ordered_gates:
                 apply_pennylane_gate(gate, qml)
+                if use_noise:
+                    if len(gate.qubits) == 1 and dep1 > 0.0:
+                        qml.DepolarizingChannel(dep1, wires=gate.qubits[0])
+                    elif len(gate.qubits) >= 2 and dep2 > 0.0:
+                        for q in gate.qubits:
+                            qml.DepolarizingChannel(dep2, wires=q)
 
             if circuit.measurements:
                 meas_wires = [m.qubit for m in circuit.measurements]

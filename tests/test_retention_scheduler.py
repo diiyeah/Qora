@@ -9,6 +9,11 @@ from services.api.adaptive.storage import LearnerStorage
 from services.api.research.scheduler import RetentionScheduler
 
 
+def test_retention_scheduler_is_disabled_by_default_outside_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("QORA_RETENTION_SCHEDULER_ENABLED", raising=False)
+    assert RetentionScheduler().enabled is False
+
+
 def test_retention_scheduler_runs_and_stops_cleanly(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

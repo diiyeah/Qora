@@ -33,6 +33,7 @@ class SimulationRequest(ContractModel):
     seed: Annotated[int, Field(ge=0, le=2**32 - 1, strict=True)] | None = None
     noise: dict[str, object] | None = None
     include_per_gate_states: bool = True
+    confirm_cloud_submission: bool = False
 
 
 class BackendInfo(ContractModel):

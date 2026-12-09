@@ -25,6 +25,7 @@ export interface SimulateRequest {
   backend: string;
   shots: number;
   noise?: Record<string, unknown>;
+  confirm_cloud_submission?: boolean;
 }
 
 export interface SimulateResponse {
@@ -58,7 +59,10 @@ const apiClient = axios.create({
 
 export const QuantumAPI = {
   simulate: async (data: SimulateRequest): Promise<SimulateResponse> => {
-    const response = await apiClient.post('/simulate', data);
+    const token = typeof window !== 'undefined' ? localStorage.getItem('qora_auth_token') : null;
+    const response = await apiClient.post('/simulate', data, {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
     return response.data;
   },
   

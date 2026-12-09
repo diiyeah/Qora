@@ -111,11 +111,22 @@ BACKENDS: dict[str, dict[str, Any]] = {
         "supports_noise": True,
         "execution_mode": "local_aer_fallback",
         "cloud_available": False,
-    }
+    },
+    "qbraid_cloud": {
+        "id": "qbraid_cloud",
+        "name": "qBraid Cloud Device",
+        "max_qubits": None,
+        "supports_statevector": False,
+        "supports_noise": False,
+        "execution_mode": "qbraid_cloud",
+        "cloud_available": True,
+        "module": "qbraid",
+        "install_command": "uv sync --locked --extra qbraid",
+    },
 }
 
 @router.get("/backends", tags=["backends"])
-def list_backends() -> dict[str, Any]:
+def list_backends(authorization: str | None = Header(default=None)) -> dict[str, Any]:
     """List registered backends and whether this API process can run them now."""
     backends: list[dict[str, Any]] = []
     installed_sdks = {
@@ -126,12 +137,42 @@ def list_backends() -> dict[str, Any]:
         result = {key: value for key, value in backend.items() if key not in {"module", "install_command"}}
         module = backend.get("module")
         available = module is None or installed_sdks.get(str(module)) is not None
+        if backend["id"] == "qbraid_cloud":
+            from services.api.simulate.qbraid_cloud import qbraid_cloud_available
+
+            available, reason = qbraid_cloud_available()
+            if available:
+                try:
+                    _require_qbraid_cloud_admin(authorization)
+                except PlatformError:
+                    available = False
+                    reason = "Cloud QPU execution is available to authenticated admin accounts only."
+            result["cloud_available"] = available
+            if reason:
+                result["unavailable_reason"] = reason
         result["available"] = available
         if not available:
-            result["unavailable_reason"] = f"Optional dependency '{module}' is not installed."
-            result["install_command"] = backend["install_command"]
+            if "unavailable_reason" not in result:
+                result["unavailable_reason"] = f"Optional dependency '{module}' is not installed."
+            if backend["id"] != "qbraid_cloud" or "SDK is not installed" in str(result["unavailable_reason"]):
+                result["install_command"] = backend["install_command"]
         backends.append(result)
     return {"backends": backends}
+
+
+def _require_qbraid_cloud_admin(authorization: str | None) -> None:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise PlatformError(
+            "syntax",
+            "Cloud QPU submissions require an authenticated admin account.",
+            status_code=401,
+        )
+    token = authorization[7:].strip()
+    if not token:
+        raise PlatformError("syntax", "Cloud QPU submissions require an authenticated admin account.", status_code=401)
+    user = LearnerStorage().get_user_from_token(token)
+    if user.role != "admin":
+        raise PlatformError("syntax", "Cloud QPU submissions require an authenticated admin account.", status_code=403)
 
 
 @router.get("/tutor/status", tags=["tutor"])
@@ -176,12 +217,17 @@ def health() -> HealthResponse:
         503: {"model": ErrorResponse},
     },
 )
-def simulate(request: SimulationRequest) -> SimulationResult | dict[str, Any]:
+def simulate(
+    request: SimulationRequest,
+    authorization: str | None = Header(default=None),
+) -> SimulationResult | dict[str, Any]:
     """Run a supplied circuit; default to the Bell demo for older clients."""
     if request.circuit is None:
         if request.backend != "aer":
             raise PlatformError("backend_unavailable", "The Bell demo supports only the Aer backend.", status_code=422)
         return simulate_bell(shots=request.shots, seed=request.seed)
+    if request.backend == "qbraid_cloud":
+        _require_qbraid_cloud_admin(authorization)
     return simulate_arbitrary_circuit(
         request.circuit,
         backend=request.backend,
@@ -189,6 +235,7 @@ def simulate(request: SimulationRequest) -> SimulationResult | dict[str, Any]:
         noise=request.noise,
         seed=request.seed,
         include_per_gate_states=request.include_per_gate_states,
+        confirm_cloud_submission=request.confirm_cloud_submission,
     )
 
 
@@ -199,6 +246,7 @@ class CircuitSimulationRequest(BaseModel):
     noise: dict[str, Any] | None = None
     seed: int | None = None
     include_per_gate_states: bool = True
+    confirm_cloud_submission: bool = False
 
 
 def _maybe_log_dev_telemetry(
@@ -249,6 +297,8 @@ def simulate_circuit(
     """Run an arbitrary validated Circuit on the selected quantum simulator with Bloch evolution."""
     started = time.perf_counter()
     try:
+        if request.backend == "qbraid_cloud":
+            _require_qbraid_cloud_admin(authorization)
         out = simulate_arbitrary_circuit(
             request.circuit,
             backend=request.backend,
@@ -256,6 +306,7 @@ def simulate_circuit(
             noise=request.noise,
             seed=request.seed,
             include_per_gate_states=request.include_per_gate_states,
+            confirm_cloud_submission=request.confirm_cloud_submission,
         )
         _maybe_log_dev_telemetry(
             authorization,

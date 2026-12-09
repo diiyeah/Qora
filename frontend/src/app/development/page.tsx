@@ -90,7 +90,7 @@ export default function DevelopmentMode() {
   const [codeErrorMessage, setCodeErrorMessage] = useState<string | null>(null);
 
   // Week 7 & 8 Additions
-  const [backends, setBackends] = useState<Array<{ id: string; name: string; [key: string]: unknown }>>([]);
+  const [backends, setBackends] = useState<Array<{ id: string; name: string; available?: boolean; unavailable_reason?: string; [key: string]: unknown }>>([]);
   const [selectedBackend, setSelectedBackend] = useState('aer_simulator');
   const [compareBackend, setCompareBackend] = useState('');
   const [useNoise, setUseNoise] = useState(false);
@@ -131,7 +131,8 @@ export default function DevelopmentMode() {
   }, [activeLearnerId]);
 
   useEffect(() => {
-    fetch('/api/backends')
+    const token = getStoredToken();
+    fetch('/api/backends', { headers: token ? { Authorization: `Bearer ${token}` } : undefined })
       .then(res => res.json())
       .then(data => setBackends(data.backends || []))
       .catch(console.error);
@@ -329,6 +330,12 @@ export default function DevelopmentMode() {
   };
 
   const handleRun = async () => {
+    if (
+      selectedBackend === 'qbraid_cloud' &&
+      !window.confirm('Submit this circuit to the configured qBraid cloud device? The job may use account credits.')
+    ) {
+      return;
+    }
     setIsLoading(true);
     setError(null);
     setCompareError(null);
@@ -337,7 +344,8 @@ export default function DevelopmentMode() {
         circuit: normalizeCircuitForBackend(schema) as CircuitSchema,
         backend: selectedBackend,
         shots: 1024,
-        noise: useNoise ? { type: 'depolarizing', rate: 0.01 } : undefined,
+        noise: selectedBackend !== 'qbraid_cloud' && useNoise ? { type: 'depolarizing', rate: 0.01 } : undefined,
+        confirm_cloud_submission: selectedBackend === 'qbraid_cloud',
       };
       const res1 = await QuantumAPI.simulate(simPayload);
       setResults(res1);
@@ -441,8 +449,8 @@ export default function DevelopmentMode() {
             className="bg-background text-xs border border-borders rounded px-2 py-1 outline-none focus:border-primary"
           >
             {backends.map(b => (
-              <option key={b.id} value={b.id} disabled={!b.available}>
-                {b.name}{b.available ? '' : ' (not installed)'}
+              <option key={b.id} value={b.id} disabled={!b.available} title={b.unavailable_reason}>
+                {b.name}{b.available ? '' : ' (unavailable)'}
               </option>
             ))}
           </select>
@@ -459,7 +467,7 @@ export default function DevelopmentMode() {
           >
             <option value="">Compare: None</option>
             {backends
-              .filter((b) => b.available && b.id !== selectedBackend)
+              .filter((b) => b.available && b.id !== selectedBackend && b.id !== 'qbraid_cloud')
               .map((b) => (
                 <option key={b.id} value={b.id}>
                   vs {b.name}
@@ -468,6 +476,12 @@ export default function DevelopmentMode() {
           </select>
         </div>
       </header>
+
+      {selectedBackend === 'qbraid_cloud' && (
+        <p role="note" className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-100">
+          Cloud runs submit to the configured qBraid QPU and may use account credits. Local noise controls do not apply; remote statevectors are unavailable.
+        </p>
+      )}
       
       {/* 3-Pane Main Content */}
       <div className="flex-1 flex overflow-hidden">

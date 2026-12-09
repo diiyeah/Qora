@@ -19,6 +19,7 @@ from services.api.simulate.base import BackendAdapter
 from services.api.simulate.cirq_adapter import CirqAdapter
 from services.api.simulate.pennylane import PennyLaneAdapter
 from services.api.simulate.qbraid_adapter import qBraidAdapter
+from services.api.simulate.qbraid_cloud import QBraidCloudAdapter
 
 
 class _AerFallbackAdapter(BackendAdapter):
@@ -221,26 +222,38 @@ def simulate_arbitrary_circuit(
     noise: dict[str, Any] | None = None,
     seed: int | None = None,
     include_per_gate_states: bool = True,
+    confirm_cloud_submission: bool = False,
 ) -> dict[str, Any]:
     """Simulate any validated Circuit on Aer (or Cirq/PennyLane/qBraid), returning counts, probabilities, statevector, and Bloch evolution."""
     normalized_backend = "aer" if backend in {"aer", "aer_simulator"} else backend
+    if normalized_backend == "qbraid_cloud" and not confirm_cloud_submission:
+        raise PlatformError(
+            "backend_unavailable",
+            "Confirm the qBraid cloud submission explicitly in the simulation request.",
+            status_code=422,
+        )
 
     per_gate_states: list[list[dict[str, float]]] = []
     step_traces: list[dict[str, Any]] = []
-    if include_per_gate_states:
-        per_gate_states, step_traces, final_sv = compute_per_gate_evolution(circuit)
+    if normalized_backend == "qbraid_cloud":
+        # Do not build a dense local statevector for a remote hardware job.
+        statevector_pairs: list[list[float]] = []
+        ideal_probs: dict[str, float] = {}
     else:
-        unmeasured = Circuit(
-            num_qubits=circuit.num_qubits,
-            num_clbits=0,
-            gates=circuit.gates,
-            measurements=[],
-            metadata=circuit.metadata,
-        )
-        final_sv = Statevector.from_instruction(schema_to_qiskit(unmeasured))
+        if include_per_gate_states:
+            per_gate_states, step_traces, final_sv = compute_per_gate_evolution(circuit)
+        else:
+            unmeasured = Circuit(
+                num_qubits=circuit.num_qubits,
+                num_clbits=0,
+                gates=circuit.gates,
+                measurements=[],
+                metadata=circuit.metadata,
+            )
+            final_sv = Statevector.from_instruction(schema_to_qiskit(unmeasured))
 
-    statevector_pairs = _sv_to_pairs(final_sv)
-    ideal_probs = _sv_to_wire_probs(final_sv, circuit.num_qubits)
+        statevector_pairs = _sv_to_pairs(final_sv)
+        ideal_probs = _sv_to_wire_probs(final_sv, circuit.num_qubits)
 
     backend_info: dict[str, Any]
     if normalized_backend == "aer":
@@ -268,6 +281,14 @@ def simulate_arbitrary_circuit(
         adapter_res = adapter.run(circuit, shots=shots, noise=noise, seed=seed)
         counts = {bits[::-1]: int(c) for bits, c in adapter_res["counts"].items()}
         backend_info = {**adapter_res["backend"], "shots": shots, "seed": seed, "noise_active": bool(noise)}
+    elif normalized_backend == "qbraid_cloud":
+        adapter_res = QBraidCloudAdapter().run(circuit, shots=shots, noise=noise, seed=seed)
+        counts = {bits[::-1]: int(c) for bits, c in adapter_res["counts"].items()}
+        backend_info = {
+            **adapter_res["backend"],
+            "ideal_probabilities_source": "not_computed_for_remote_execution",
+            "statevector_source": "not_available_for_remote_execution",
+        }
     else:
         raise PlatformError("backend_unavailable", f"Unsupported backend '{backend}'.", status_code=422)
 

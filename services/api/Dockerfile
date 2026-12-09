@@ -13,7 +13,8 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 COPY packages ./packages
 COPY services ./services
-RUN uv sync --locked --no-dev --no-editable \
+COPY scripts ./scripts
+RUN uv sync --locked --no-dev --extra postgres --no-editable \
     && useradd --create-home --uid 10001 appuser \
     && mkdir -p /app/data \
     && chown -R appuser:appuser /app/data

@@ -41,7 +41,7 @@ class RetentionScheduler:
         include_imported_datasets: bool | None = None,
         run_on_startup: bool = False,
     ) -> None:
-        self.enabled = _env_bool("QORA_RETENTION_SCHEDULER_ENABLED", True) if enabled is None else enabled
+        self.enabled = _env_bool("QORA_RETENTION_SCHEDULER_ENABLED", False) if enabled is None else enabled
         self.interval_seconds = (
             _env_int("QORA_RETENTION_INTERVAL_SECONDS", 86400, minimum=1)
             if interval_seconds is None

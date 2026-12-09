@@ -19,6 +19,9 @@ QORA executes user-submitted Python/Qiskit code in `services/api/sandbox/execute
    - **Linux**: `RLIMIT_CPU`, `RLIMIT_AS` / memory limits, and process-group `SIGKILL` cleanup on timeout.
 4. **Wall-Clock Timeout & Temp Directory Cleanup**:
    - Enforces wall-clock timeout (classified as `timeout`, distinct from `sandbox_violation`), caps output size, and cleans up temporary working directories in `finally`.
+5. **Optional Ephemeral Docker Runtime (`QORA_SANDBOX_MODE=docker`)**:
+   - Builds each execution as a one-shot container with a read-only root filesystem and source mount, no network, no Linux capabilities, `no-new-privileges`, a non-root UID, cgroup memory/CPU/PID limits, and a small writable `/tmp`. The host timeout forcibly removes the container. Build the runtime with `docker build -f services/api/sandbox/Dockerfile -t qora-sandbox:latest .`.
+   - `QORA_SANDBOX_DOCKER_RUNTIME=runsc` may select gVisor when `runsc` is installed and configured in the Docker daemon. It is not enabled automatically.
 
 ## 3. Tested Attack Vectors
 Verified in `tests/test_sandbox_security.py`:
@@ -28,5 +31,6 @@ Verified in `tests/test_sandbox_security.py`:
 - Allowed Qiskit math, `print`, and string comments
 
 ## 4. Residual Risks & Production Recommendations
-- **Python AST + OS limits are defense-in-depth, not a hypervisor.** Pure-Python sandbox escapes or C-extension side effects cannot be ruled out 100% in-process.
-- **Production Recommendation**: Run untrusted code execution inside ephemeral, network-isolated Docker/gVisor/Firecracker containers with read-only rootfs and strict cgroup CPU/memory/PID quotas.
+- **Local mode remains the default.** Set `QORA_SANDBOX_MODE=docker` only when the API host has access to a trusted Docker daemon and the sandbox image is built. The API container in the supplied Compose stack does not mount the Docker socket, by design; Compose therefore continues to use the OS-limited local runner until a separately managed sandbox worker is deployed.
+- **Docker shares the host kernel and is not a hypervisor.** The optional `runsc` runtime can add gVisor isolation when installed, but has not been exercised in this repository's CI. Firecracker and dedicated sandbox-worker deployment are not implemented.
+- **AST + OS limits are defense-in-depth, not a guarantee against every escape.** Native C-extension behavior and kernel/container vulnerabilities remain relevant. Review quotas and runtime configuration for the actual deployment host.

@@ -17,6 +17,7 @@ export async function POST(req: NextRequest) {
     noise: body?.noise ?? null,
     seed: body?.seed ?? null,
     include_per_gate_states: body?.include_per_gate_states ?? true,
+    confirm_cloud_submission: body?.confirm_cloud_submission === true,
   };
   return proxyJsonPost('/v1/simulate/circuit', payload, extraHeaders);
 }

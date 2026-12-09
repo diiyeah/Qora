@@ -623,6 +623,71 @@ except Exception as exc:
 """
 
 
+def _build_docker_sandbox_command(
+    runner_filename: str,
+    temp_dir: str,
+    limits: SandboxLimits,
+    container_name: str,
+) -> list[str]:
+    """Build an ephemeral, network-isolated Docker command for untrusted sandbox execution."""
+    image = os.getenv("QORA_SANDBOX_DOCKER_IMAGE", "qora-sandbox:latest")
+    memory_mb = max(128, int(limits.max_memory_mb))
+    command = [
+        "docker",
+        "run",
+        "--rm",
+        "--init",
+        "--name",
+        container_name,
+        "--user",
+        "10001:10001",
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        f"--memory={memory_mb}m",
+        f"--memory-swap={memory_mb}m",
+        "--cpus=1.0",
+        "--pids-limit=32",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,nodev,size=64m",
+        "-v",
+        f"{temp_dir}:/sandbox:ro,nosuid,nodev",
+        "-w",
+        "/sandbox",
+    ]
+    runtime = os.environ.get("QORA_SANDBOX_DOCKER_RUNTIME", "").strip()
+    if runtime:
+        command.extend(["--runtime", runtime])
+    command.extend([
+        "--env",
+        "HOME=/tmp",
+        "--env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        image,
+        "python",
+        "-I",
+        f"/sandbox/{runner_filename}",
+    ])
+    return command
+
+
+def _remove_docker_sandbox_container(container_name: str, env: dict[str, str]) -> None:
+    """Stop a possibly detached container when the host-side CLI times out."""
+    try:
+        subprocess.run(
+            ["docker", "rm", "--force", container_name],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def execute_sandboxed_code(
     code: str,
     timeout_seconds: float | None = None,
@@ -638,26 +703,36 @@ def execute_sandboxed_code(
 
     # Linux uses POSIX rlimits; Windows uses a Job Object for process CPU/memory caps.
     with tempfile.TemporaryDirectory(prefix="qora_sb_") as temp_dir:
+        use_docker = os.getenv("QORA_SANDBOX_MODE", "local").strip().lower() == "docker"
         if os.name != "nt":
-            os.chmod(temp_dir, 0o700)
+            # The Docker image runs as UID 10001 and only needs to traverse this
+            # mount and read the known runner file; local mode remains owner-only.
+            os.chmod(temp_dir, 0o711 if use_docker else 0o700)
         runner_path = Path(temp_dir) / f"runner_{secrets.token_hex(8)}.py"
         runner_path.write_text(wrapped_code, encoding="utf-8")
 
+        container_name = f"qora-sandbox-{secrets.token_hex(12)}"
+        child_env = _build_sanitized_env(temp_dir)
+        cmd = (
+            _build_docker_sandbox_command(runner_path.name, temp_dir, cfg, container_name)
+            if use_docker
+            else [sys.executable, "-I", str(runner_path)]
+        )
         creation_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0
         proc = subprocess.Popen(
-            [sys.executable, "-I", str(runner_path)],
+            cmd,
             cwd=temp_dir,
-            env=_build_sanitized_env(temp_dir),
+            env=child_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             start_new_session=(os.name != "nt"),
             creationflags=creation_flags,
-            preexec_fn=_make_posix_preexec(cfg),
+            preexec_fn=None if use_docker else _make_posix_preexec(cfg),
         )
 
         windows_job: int | None = None
-        if os.name == "nt":
+        if os.name == "nt" and not use_docker:
             try:
                 windows_job = _create_windows_sandbox_job(proc, cfg)
             except Exception:
@@ -670,6 +745,8 @@ def execute_sandboxed_code(
         try:
             stdout, stderr = proc.communicate(timeout=effective_timeout)
         except subprocess.TimeoutExpired:
+            if use_docker:
+                _remove_docker_sandbox_container(container_name, child_env)
             _kill_process_tree(proc)
             proc.communicate()
             raise PlatformError(
@@ -677,6 +754,8 @@ def execute_sandboxed_code(
                 f"Code execution exceeded the {effective_timeout:g}-second timeout limit.",
             ) from None
         finally:
+            if use_docker:
+                _remove_docker_sandbox_container(container_name, child_env)
             if windows_job is not None:
                 _close_windows_job(windows_job)
 
