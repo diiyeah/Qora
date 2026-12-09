@@ -243,7 +243,7 @@ def test_pennylane_adapter_all_16_gates_and_noise_limitation(monkeypatch: pytest
     assert set(PENNYLANE_SUPPORTED_GATES) == expected
     caps = PennyLaneAdapter().capabilities()
     assert set(caps["supported_gates"]) == expected
-    assert caps["supports_noise"] is False
+    assert caps["supports_noise"] is True
 
     applied: list[tuple[str, Any, Any]] = []
 
@@ -307,6 +307,10 @@ def test_pennylane_adapter_all_16_gates_and_noise_limitation(monkeypatch: pytest
             applied.append(("Toffoli", None, wires))
 
         @staticmethod
+        def DepolarizingChannel(p: float, wires: int) -> None:
+            applied.append(("DepolarizingChannel", p, wires))
+
+        @staticmethod
         def device(name: str, wires: int, shots: int, seed: int | None = None) -> dict[str, Any]:
             return {"name": name, "wires": wires, "shots": shots, "seed": seed}
 
@@ -331,10 +335,9 @@ def test_pennylane_adapter_all_16_gates_and_noise_limitation(monkeypatch: pytest
     assert ("Toffoli", None, [0, 1, 2]) in applied
 
     monkeypatch.setattr(pl_mod, "qml", _FakeQml)
-    # Must explicitly reject noise parity rather than faking support
-    with pytest.raises(PlatformError) as noise_exc:
-        PennyLaneAdapter().run(circuit, shots=64, noise={"rate": 0.01})
-    assert noise_exc.value.error.type == "backend_unavailable"
+    noisy_out = PennyLaneAdapter().run(circuit, shots=64, noise={"depolarizing_1q": 0.05})
+    assert noisy_out["counts"] == {"001": 64}
+    assert any(item[0] == "DepolarizingChannel" for item in applied)
 
     applied.clear()
     res = PennyLaneAdapter().run(circuit, shots=64, seed=3)
