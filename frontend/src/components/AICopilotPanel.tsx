@@ -22,6 +22,78 @@ interface ChatMessage {
   };
 }
 
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (typeof err === 'object' && err !== null) {
+    const e = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+    return e.response?.data?.error?.message || e.message || fallback;
+  }
+  return fallback;
+}
+
+interface GeneratedResult {
+  circuit: CircuitSchema;
+  explanation?: string;
+  distribution?: Record<string, number>;
+  validation_passed?: boolean;
+  evidence: { depth?: number; gate_count?: number; qubit_count?: number; cnot_count?: number };
+  metrics?: { depth?: number; gate_count?: number; qubit_count?: number; cnot_count?: number };
+  verified?: boolean;
+  provider?: string;
+}
+
+interface DiagnosisResult {
+  category: string;
+  confidence: number;
+  description?: string;
+  summary?: string;
+  explanation?: string;
+  evidence?: string[];
+  suggested_fix?: string;
+  provider?: string;
+}
+
+interface RepairProposal {
+  repaired_circuit?: CircuitSchema;
+  explanation?: string;
+  verified?: boolean;
+  error_category: string;
+  confidence: number;
+  diagnosis_summary?: string;
+  diff_summary: string[];
+  code_diff?: string;
+  checks?: Array<{ name: string; passed: boolean; detail?: string }>;
+  metrics_before?: { depth?: number; gate_count?: number };
+  metrics_after?: { depth?: number; gate_count?: number };
+}
+
+interface OptimizationTransformation {
+  description?: string;
+  type?: string;
+}
+
+interface OptimizationResult {
+  optimized_circuit?: CircuitSchema;
+  transformations?: OptimizationTransformation[];
+  equivalent?: boolean;
+  fidelity?: number;
+  explanation?: string;
+  metrics?: {
+    original_gate_count?: number;
+    optimized_gate_count?: number;
+    gate_reduction_percent?: number;
+    original_depth?: number;
+    optimized_depth?: number;
+    depth_reduction_percent?: number;
+    original_cnot_count?: number;
+    optimized_cnot_count?: number;
+    cnot_reduction_percent?: number;
+  };
+  metrics_before?: { depth?: number; gate_count?: number; cnot_count?: number };
+  metrics_after?: { depth?: number; gate_count?: number; cnot_count?: number };
+  verified?: boolean;
+  equivalence_verified?: boolean;
+}
+
 export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
   currentCircuit,
   currentCode,
@@ -32,7 +104,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
   // Generation state
   const [generatePrompt, setGeneratePrompt] = useState('Create a two-qubit Bell state');
   const [isGenerating, setIsGenerating] = useState(false);
-  const [generatedResult, setGeneratedResult] = useState<any | null>(null);
+  const [generatedResult, setGeneratedResult] = useState<GeneratedResult | null>(null);
   const [genError, setGenError] = useState<string | null>(null);
 
   // Chat state
@@ -47,12 +119,12 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
 
   // Diagnosis state
   const [isDiagnosing, setIsDiagnosing] = useState(false);
-  const [diagnosisResult, setDiagnosisResult] = useState<any | null>(null);
+  const [diagnosisResult, setDiagnosisResult] = useState<DiagnosisResult | null>(null);
   const [diagError, setDiagError] = useState<string | null>(null);
 
   // Repair state
   const [isRepairing, setIsRepairing] = useState(false);
-  const [repairProposal, setRepairProposal] = useState<any | null>(null);
+  const [repairProposal, setRepairProposal] = useState<RepairProposal | null>(null);
   const [repairIteration, setRepairIteration] = useState(1);
   const [repairError, setRepairError] = useState<string | null>(null);
   const [repairBanner, setRepairBanner] = useState<string | null>(null);
@@ -60,7 +132,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
   // Optimization state
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [optLevel, setOptLevel] = useState<number>(2);
-  const [optimizationResult, setOptimizationResult] = useState<any | null>(null);
+  const [optimizationResult, setOptimizationResult] = useState<OptimizationResult | null>(null);
   const [optError, setOptError] = useState<string | null>(null);
   const [optBanner, setOptBanner] = useState<string | null>(null);
 
@@ -76,9 +148,8 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
       } else {
         setOptBanner('Circuit is already in optimal canonical form.');
       }
-    } catch (err: any) {
-      const msg = err.response?.data?.error?.message || err.message || 'Circuit optimization failed.';
-      setOptError(msg);
+    } catch (err: unknown) {
+      setOptError(extractErrorMessage(err, 'Circuit optimization failed.'));
     } finally {
       setIsOptimizing(false);
     }
@@ -104,9 +175,8 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
     try {
       const res = await QuantumAPI.aiGenerate(prompt);
       setGeneratedResult(res);
-    } catch (err: any) {
-      const msg = err.response?.data?.error?.message || err.message || 'Circuit generation failed.';
-      setGenError(msg);
+    } catch (err: unknown) {
+      setGenError(extractErrorMessage(err, 'Circuit generation failed.'));
     } finally {
       setIsGenerating(false);
     }
@@ -131,10 +201,10 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
           evidence: res.evidence,
         },
       ]);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setChatMessages((prev) => [
         ...prev,
-        { role: 'assistant', text: `Error: ${err.message || 'Unable to process query.'}` },
+        { role: 'assistant', text: `Error: ${extractErrorMessage(err, 'Unable to process query.')}` },
       ]);
     } finally {
       setIsChatLoading(false);
@@ -147,9 +217,8 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
     try {
       const res = await QuantumAPI.aiDiagnose(currentCircuit, currentCode);
       setDiagnosisResult(res.diagnosis);
-    } catch (err: any) {
-      const msg = err.response?.data?.error?.message || err.message || 'Diagnosis failed.';
-      setDiagError(msg);
+    } catch (err: unknown) {
+      setDiagError(extractErrorMessage(err, 'Diagnosis failed.'));
     } finally {
       setIsDiagnosing(false);
     }
@@ -163,9 +232,8 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
       const res = await QuantumAPI.aiRepair(currentCircuit, currentCode, undefined, iterationNum);
       setRepairProposal(res.proposal);
       setRepairIteration(res.iteration);
-    } catch (err: any) {
-      const msg = err.response?.data?.error?.message || err.message || 'Repair proposal generation failed.';
-      setRepairError(msg);
+    } catch (err: unknown) {
+      setRepairError(extractErrorMessage(err, 'Repair proposal generation failed.'));
     } finally {
       setIsRepairing(false);
     }
@@ -354,7 +422,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
                       Aer Measurement Distribution:
                     </span>
                     <div className="flex gap-2">
-                      {Object.entries(generatedResult.distribution).map(([state, prob]: any) => (
+                      {Object.entries(generatedResult.distribution).map(([state, prob]) => (
                         <div
                           key={state}
                           className="flex-1 text-center bg-panels p-1 rounded border border-borders text-[10px]"
@@ -741,7 +809,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({
                       Applied Transformations ({optimizationResult.transformations.length}):
                     </span>
                     <div className="space-y-1 max-h-32 overflow-y-auto">
-                      {optimizationResult.transformations.map((t: any, idx: number) => (
+                      {optimizationResult.transformations.map((t, idx: number) => (
                         <div
                           key={idx}
                           className="p-1.5 bg-panels border border-borders rounded text-[10px] flex items-center justify-between"
