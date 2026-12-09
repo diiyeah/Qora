@@ -1,6 +1,13 @@
 import { NextResponse } from 'next/server';
 
-const BACKEND_URL = process.env.BACKEND_URL || 'http://127.0.0.1:8000';
+const BACKEND_URL =
+  process.env.BACKEND_URL || 'http://127.0.0.1:8000';
+
+type UnknownRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is UnknownRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 export async function POST(
   request: Request,
@@ -8,49 +15,83 @@ export async function POST(
 ) {
   try {
     const { action } = await params;
-    const body = await request.json();
+    const body: unknown = await request.json();
 
-    if (body.circuit && typeof body.circuit === 'object') {
-      if (!body.circuit.metadata) {
-        body.circuit.metadata = { framework: 'qiskit', task_id: null };
+    if (isRecord(body) && isRecord(body.circuit)) {
+      const circuit = body.circuit;
+
+      if (!circuit.metadata) {
+        circuit.metadata = {
+          framework: 'qiskit',
+          task_id: null,
+        };
       }
-      if (!Array.isArray(body.circuit.gates)) {
-        body.circuit.gates = [];
+
+      if (!Array.isArray(circuit.gates)) {
+        circuit.gates = [];
       } else {
-        body.circuit.gates = body.circuit.gates.map((g: any, idx: number) => ({
-          name: g.name,
-          qubits: g.qubits || [],
-          params: g.params || [],
-          layer: g.layer ?? idx,
-        }));
+        circuit.gates = circuit.gates.map(
+          (gate: unknown, idx: number) => {
+            const gateRecord = isRecord(gate) ? gate : {};
+
+            return {
+              name: gateRecord.name,
+              qubits: gateRecord.qubits || [],
+              params: gateRecord.params || [],
+              layer: gateRecord.layer ?? idx,
+            };
+          }
+        );
       }
-      if (!Array.isArray(body.circuit.measurements)) {
-        body.circuit.measurements = [];
+
+      if (!Array.isArray(circuit.measurements)) {
+        circuit.measurements = [];
       }
     }
 
-    const backendRes = await fetch(`${BACKEND_URL}/api/ai/${action}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    const backendRes = await fetch(
+      `${BACKEND_URL}/api/ai/${action}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      }
+    );
 
     const rawText = await backendRes.text();
+
     try {
-      const data = JSON.parse(rawText);
-      return NextResponse.json(data, { status: backendRes.status });
+      const data: unknown = JSON.parse(rawText);
+
+      return NextResponse.json(data, {
+        status: backendRes.status,
+      });
     } catch {
       return NextResponse.json(
-        { error: { type: 'backend_response_error', message: rawText || 'Invalid response from quantum backend' } },
+        {
+          error: {
+            type: 'backend_response_error',
+            message:
+              rawText ||
+              'Invalid response from quantum backend',
+          },
+        },
         { status: backendRes.status || 500 }
       );
     }
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const errorMessage =
+      error instanceof Error
+        ? error.message
+        : 'Connection failed';
+
     return NextResponse.json(
       {
         error: {
           type: 'gateway_error',
-          message: `Unable to connect to Quantum Backend at ${BACKEND_URL}: ${error.message || 'Connection failed'}`,
+          message: `Unable to connect to Quantum Backend at ${BACKEND_URL}: ${errorMessage}`,
         },
       },
       { status: 502 }
