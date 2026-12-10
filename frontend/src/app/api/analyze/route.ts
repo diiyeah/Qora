@@ -1,8 +1,10 @@
 import { NextRequest } from 'next/server';
-import { normalizeCircuitForBackend, proxyJsonPost } from '@/lib/backendProxy';
+import { normalizeCircuitForBackend, proxyJsonPost, readJsonObject } from '@/lib/backendProxy';
 
 export async function POST(req: NextRequest) {
-  const body = await req.json();
+  const parsed = await readJsonObject(req);
+  if (!parsed.ok) return parsed.response;
+  const body = parsed.body;
   const payload = {
     circuit: normalizeCircuitForBackend(body?.circuit),
     ideal_counts: body?.ideal_counts ?? null,

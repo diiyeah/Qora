@@ -100,6 +100,18 @@ test.describe('Development Lab Real Browser Workflows', () => {
         ].join('\n')
       );
 
+      // Running directly from the editor must use the new code, not the original debug circuit.
+      const codeSimulation = page.waitForResponse((response) =>
+        response.url().endsWith('/api/simulate') && response.request().method() === 'POST'
+      );
+      await page.getByRole('button', { name: 'Run Code', exact: true }).click();
+      const codeResponse = await codeSimulation;
+      expect(codeResponse.status()).toBe(200);
+      const codeResults = await codeResponse.json();
+      expect(codeResults.probabilities['11']).toBeGreaterThan(0.35);
+      expect(codeResults.probabilities['01'] || 0).toBe(0);
+      expect(codeResults.probabilities['10'] || 0).toBe(0);
+
       // Switch back to Circuit Builder to verify sandbox code-to-circuit sync
       await page.getByRole('button', { name: 'Circuit Builder' }).click();
       const hGate = page.getByRole('button', { name: 'H gate on qubit 0' });

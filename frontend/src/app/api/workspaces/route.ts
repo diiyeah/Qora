@@ -1,69 +1,58 @@
 import { NextResponse } from 'next/server';
+import { getBackendBaseUrl, readJsonObject } from '@/lib/backendProxy';
 
-const BACKEND_URL = (process.env.QORA_API_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
-const fallbackWorkspaces: Record<string, unknown>[] = [];
+function unavailableResponse() {
+  return NextResponse.json(
+    { error: { type: 'backend_unavailable', message: 'Could not reach the workspace service. Please try again.' } },
+    { status: 503 }
+  );
+}
 
 export async function GET(request: Request) {
   const authHeader = request.headers.get('authorization');
-  const reqUrl = new URL(request.url);
-  const queryString = reqUrl.search ? reqUrl.search : '';
+  const query = new URL(request.url).search;
   try {
-    const res = await fetch(`${BACKEND_URL}/v1/workspaces${queryString}`, {
+    const response = await fetch(`${getBackendBaseUrl()}/v1/workspaces${query}`, {
       cache: 'no-store',
       headers: authHeader ? { Authorization: authHeader } : undefined,
     });
-    if (res.ok) {
-      const workspaces = await res.json();
-      return NextResponse.json({ workspaces, persistent: true });
-    }
-    if (res.status === 401 || res.status === 403) {
-      const errBody = await res.json().catch(() => ({ error: { message: 'Unauthorized' } }));
-      return NextResponse.json(errBody, { status: res.status });
-    }
+    const body = await response.json();
+    return NextResponse.json(
+      response.ok ? { workspaces: body, persistent: true } : body,
+      { status: response.status }
+    );
   } catch {
-    // Fallback to in-memory workspaces when FastAPI backend is not running
+    return unavailableResponse();
   }
-  return NextResponse.json({ workspaces: fallbackWorkspaces, persistent: false });
 }
 
 export async function POST(request: Request) {
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return parsed.response;
+  const workspace = parsed.body;
   const authHeader = request.headers.get('authorization');
   try {
-    const workspace = await request.json();
-    try {
-      const res = await fetch(`${BACKEND_URL}/v1/workspaces`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(authHeader ? { Authorization: authHeader } : {}),
-        },
-        body: JSON.stringify({
-          name: workspace.name || 'Untitled Workspace',
-          learner_id: workspace.learner_id || null,
-          circuit_schema: workspace.schema || workspace.circuit_schema || {},
-          code: workspace.code || '',
-          selected_backend: workspace.selectedBackend || workspace.selected_backend || 'aer',
-        }),
-      });
-      if (res.ok) {
-        const saved = await res.json();
-        return NextResponse.json({ success: true, workspace: saved, persistent: true });
-      }
-      if (res.status === 401 || res.status === 403 || res.status === 422) {
-        const errBody = await res.json().catch(() => ({ error: { message: 'Request rejected' } }));
-        return NextResponse.json(errBody, { status: res.status });
-      }
-    } catch {
-      // Fallback when FastAPI is unavailable
-    }
-
-    const record = {
-      ...workspace,
-      id: Date.now().toString(),
-    };
-    fallbackWorkspaces.push(record);
-    return NextResponse.json({ success: true, workspace: record, persistent: false });
+    const response = await fetch(`${getBackendBaseUrl()}/v1/workspaces`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authHeader ? { Authorization: authHeader } : {}),
+      },
+      body: JSON.stringify({
+        name: workspace.name || 'Untitled Workspace',
+        learner_id: workspace.learner_id || null,
+        circuit_schema: workspace.schema || workspace.circuit_schema || {},
+        code: workspace.code || '',
+        selected_backend: workspace.selectedBackend || workspace.selected_backend || 'aer',
+      }),
+      cache: 'no-store',
+    });
+    const body = await response.json();
+    return NextResponse.json(
+      response.ok ? { success: true, workspace: body, persistent: true } : body,
+      { status: response.status }
+    );
   } catch {
-    return NextResponse.json({ error: 'Failed to save workspace' }, { status: 400 });
+    return unavailableResponse();
   }
 }

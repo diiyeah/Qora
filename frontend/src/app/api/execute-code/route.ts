@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getBackendBaseUrl, normalizeBackendName } from '@/lib/backendProxy';
+import { getBackendBaseUrl, normalizeBackendName, readJsonObject } from '@/lib/backendProxy';
 
 export async function POST(req: NextRequest) {
-  const body = await req.json();
+  const parsedBody = await readJsonObject(req);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.body;
   const authHeader = req.headers.get('authorization');
   const payload = {
     code: String(body?.code || ''),
