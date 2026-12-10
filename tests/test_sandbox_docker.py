@@ -24,6 +24,9 @@ def test_docker_command_uses_restricted_ephemeral_container(
     assert "--memory=512m" in command
     assert "--memory-swap=512m" in command
     assert "--pids-limit=32" in command
+    assert command[command.index("--mount") + 1] == f"type=bind,source={tmp_path},target=/sandbox,readonly"
+    assert command[command.index("--tmpfs") + 1] == "/tmp:rw,noexec,nosuid,nodev,size=64m"
+    assert command[command.index("--user") + 1] == "10001:10001"
     assert "qora-sandbox:test" in command
 
 

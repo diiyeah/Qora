@@ -10,6 +10,24 @@ export function getBackendBaseUrl(): string {
   return (process.env.QORA_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
 }
 
+export async function readJsonObject(request: Request) {
+  try {
+    const body = await request.json();
+    if (body && typeof body === 'object' && !Array.isArray(body)) {
+      return { ok: true as const, body };
+    }
+  } catch {
+    // Invalid JSON is a client error, rather than an unhandled server exception.
+  }
+  return {
+    ok: false as const,
+    response: NextResponse.json(
+      { error: { type: 'syntax', message: 'Request body must be a valid JSON object.' } },
+      { status: 400 }
+    ),
+  };
+}
+
 export async function proxyJsonPost(
   path: string,
   payload: unknown,

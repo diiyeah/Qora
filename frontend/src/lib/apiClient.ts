@@ -73,16 +73,18 @@ export const normalizeCircuit = (circuit?: CircuitSchema): CircuitSchema | undef
   };
 };
 
+apiClient.interceptors.request.use((config) => {
+  const token = typeof window !== 'undefined' ? localStorage.getItem('qora_auth_token') : null;
+  if (token) config.headers.set('Authorization', `Bearer ${token}`);
+  return config;
+});
+
 export const QuantumAPI = {
   simulate: async (data: SimulateRequest): Promise<SimulateResponse> => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('qora_auth_token') : null;
-    const response = await apiClient.post('/simulate', data, {
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    });
+    const response = await apiClient.post('/simulate', data);
     return response.data;
   },
   
-  // Future endpoints placeholder
   executeCode: async (code: string, framework: string, shots: number) => {
     try {
       const response = await apiClient.post('/execute-code', { code, framework, shots });

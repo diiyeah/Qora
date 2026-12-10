@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import os
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 import uuid
 
 import pytest
@@ -22,15 +23,30 @@ def test_postgres_url_uses_sqlalchemy_psycopg_dialect(monkeypatch: pytest.Monkey
     assert get_database_url() == "postgresql+psycopg://qora:secret@localhost/qora"
 
 
-def test_postgres_connection_translates_sqlite_compatibility_syntax() -> None:
+@pytest.mark.parametrize("pooled", [False, True])
+def test_postgres_connection_translates_sqlite_compatibility_syntax(
+    monkeypatch: pytest.MonkeyPatch, pooled: bool,
+) -> None:
+    row_factory = object()
+    rows_module = ModuleType("psycopg.rows")
+    setattr(rows_module, "dict_row", row_factory)
+    driver_module = ModuleType("psycopg")
+    setattr(driver_module, "rows", rows_module)
+    monkeypatch.setitem(sys.modules, "psycopg", driver_module)
+    monkeypatch.setitem(sys.modules, "psycopg.rows", rows_module)
     statements: list[tuple[str, tuple[object, ...]]] = []
 
     class FakeDbApiConnection:
+        row_factory: object = None
+
         def execute(self, sql: str, params: tuple[object, ...] = ()) -> "FakeDbApiConnection":
             statements.append((sql, params))
             return self
 
-    connection = PostgresConnection(SimpleNamespace(raw_connection=lambda: FakeDbApiConnection()))
+    raw = FakeDbApiConnection()
+    pooled_connection = SimpleNamespace(driver_connection=raw, execute=raw.execute) if pooled else raw
+    connection = PostgresConnection(SimpleNamespace(raw_connection=lambda: pooled_connection))
+    assert raw.row_factory is row_factory
     connection.execute("INSERT OR IGNORE INTO users (user_id) VALUES (?)", ("u1",))
     connection.execute("SELECT * FROM users ORDER BY rowid DESC", ())
 

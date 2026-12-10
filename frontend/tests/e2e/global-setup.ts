@@ -6,6 +6,11 @@ const repoRoot = path.resolve(__dirname, '../../..');
 const frontendRoot = path.join(repoRoot, 'frontend');
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3000';
 const apiURL = (process.env.QORA_API_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+const frontendAddress = new URL(baseURL);
+const apiAddress = new URL(apiURL);
+const frontendPort = frontendAddress.port || '80';
+const apiPort = apiAddress.port || '80';
+const serverPorts = new Set([Number(frontendPort), Number(apiPort)]);
 const pythonBin =
   process.platform === 'win32'
     ? path.join(repoRoot, '.venv', 'Scripts', 'python.exe')
@@ -83,8 +88,8 @@ async function getE2EListenerPids(): Promise<number[]> {
   });
   const pids = new Set<number>();
   for (const line of output.split(/\r?\n/)) {
-    const match = line.match(/:(3000|8000)\s+\S+\s+LISTENING\s+(\d+)\s*$/);
-    if (match) pids.add(Number(match[2]));
+    const match = line.match(/:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$/);
+    if (match && serverPorts.has(Number(match[1]))) pids.add(Number(match[2]));
   }
   return [...pids];
 }
@@ -161,7 +166,7 @@ export default async function globalSetup() {
 
     const api = launch(
       pythonBin,
-      ['-m', 'uvicorn', 'services.api.main:app', '--host', '127.0.0.1', '--port', '8000'],
+      ['-m', 'uvicorn', 'services.api.main:app', '--host', apiAddress.hostname, '--port', apiPort],
       repoRoot,
       {
         ...process.env,
@@ -181,7 +186,7 @@ export default async function globalSetup() {
 
     const frontend = launch(
       process.execPath,
-      [path.join(frontendRoot, 'node_modules', 'next', 'dist', 'bin', 'next'), 'start', '-H', '127.0.0.1', '-p', '3000'],
+      [path.join(frontendRoot, 'node_modules', 'next', 'dist', 'bin', 'next'), 'start', '-H', frontendAddress.hostname, '-p', frontendPort],
       frontendRoot,
       { ...process.env, QORA_API_URL: apiURL },
     );

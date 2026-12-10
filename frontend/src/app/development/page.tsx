@@ -200,15 +200,16 @@ export default function DevelopmentMode() {
         setCode(res.converted);
       } else {
         if (code) {
-          const res = await QuantumAPI.executeCode(code, 'qiskit', 1024);
-          if (res.circuit) {
-            setSchema(res.circuit);
+          const res = await QuantumAPI.convert(code, 'schema');
+          if (res.converted) {
+            updateSchemaWithHistory(normalizeCircuitForBackend(res.converted) as CircuitSchema);
           }
         }
       }
       setActiveTab(newTab);
     } catch (err: unknown) {
-      const e = err as { type?: string; line?: number; message?: string };
+      const failure = err as { response?: { data?: { error?: { type?: string; line?: number; message?: string } } } };
+      const e = failure.response?.data?.error || err as { type?: string; line?: number; message?: string };
       if (e.type === 'syntax' && e.line) {
         setCodeErrorLine(e.line);
         setCodeErrorMessage(e.message || 'Syntax error');
@@ -339,9 +340,19 @@ export default function DevelopmentMode() {
     setIsLoading(true);
     setError(null);
     setCompareError(null);
+    setCodeErrorLine(null);
+    setCodeErrorMessage(null);
     try {
+      let runCircuit = schema;
+      if (activeTab === 'code') {
+        const converted = await QuantumAPI.convert(code || '', 'schema');
+        const circuit = normalizeCircuitForBackend(converted.converted);
+        if (!circuit) throw new Error('The code did not produce a valid quantum circuit.');
+        runCircuit = circuit as CircuitSchema;
+        updateSchemaWithHistory(runCircuit);
+      }
       const simPayload = {
-        circuit: normalizeCircuitForBackend(schema) as CircuitSchema,
+        circuit: normalizeCircuitForBackend(runCircuit) as CircuitSchema,
         backend: selectedBackend,
         shots: 1024,
         noise: selectedBackend !== 'qbraid_cloud' && useNoise ? { type: 'depolarizing', rate: 0.01 } : undefined,
@@ -370,7 +381,12 @@ export default function DevelopmentMode() {
         setCompareResults(null);
       }
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+      const e = err as { response?: { data?: { error?: { message?: string; type?: string; line?: number } } }; message?: string };
+      const codeError = e?.response?.data?.error;
+      if (codeError?.type === 'syntax' && codeError.line) {
+        setCodeErrorLine(codeError.line);
+        setCodeErrorMessage(codeError.message || 'Syntax error');
+      }
       setError(
         e?.response?.data?.error?.message || e?.message || 'Failed to run simulation'
       );
