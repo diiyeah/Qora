@@ -651,8 +651,8 @@ def _build_docker_sandbox_command(
         "--pids-limit=32",
         "--tmpfs",
         "/tmp:rw,noexec,nosuid,nodev,size=64m",
-        "-v",
-        f"{temp_dir}:/sandbox:ro,nosuid,nodev",
+        "--mount",
+        f"type=bind,source={temp_dir},target=/sandbox,readonly",
         "-w",
         "/sandbox",
     ]
