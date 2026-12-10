@@ -15,13 +15,19 @@ class PostgresConnection:
     """Expose the subset of sqlite connection APIs used by LearnerStorage."""
 
     def __init__(self, engine: Any) -> None:
-        from psycopg.rows import dict_row
-
         self._connection = engine.raw_connection()
-        if hasattr(self._connection, "driver_connection") and self._connection.driver_connection is not None:
-            self._connection.driver_connection.row_factory = dict_row
-        else:
-            self._connection.row_factory = dict_row
+        dict_row: Any = None
+        try:
+            from psycopg.rows import dict_row as _dict_row
+
+            dict_row = _dict_row
+        except ImportError:
+            dict_row = None
+        if dict_row is not None:
+            if hasattr(self._connection, "driver_connection") and self._connection.driver_connection is not None:
+                self._connection.driver_connection.row_factory = dict_row
+            else:
+                self._connection.row_factory = dict_row
 
     def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> Any:
         pragma = re.fullmatch(r"\s*PRAGMA\s+table_info\((\w+)\)\s*;?\s*", sql, re.IGNORECASE)
