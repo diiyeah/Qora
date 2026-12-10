@@ -1,9 +1,3 @@
-databases:
-  - name: qora-db
-    databaseName: qora
-    user: qora
-    plan: free
-
 services:
   - type: web
     name: qora-api
@@ -26,6 +20,4 @@ services:
       - key: QORA_SANDBOX_MODE
         value: local
       - key: QORA_DATABASE_URL
-        fromDatabase:
-          name: qora-db
-          property: connectionString
+        sync: false
