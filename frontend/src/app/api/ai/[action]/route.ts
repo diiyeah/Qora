@@ -1,7 +1,5 @@
 import { NextResponse } from 'next/server';
-
-const BACKEND_URL =
-  process.env.BACKEND_URL || 'http://127.0.0.1:8000';
+import { getBackendBaseUrl } from '@/lib/backendProxy';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -13,6 +11,7 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ action: string }> }
 ) {
+  const backendBaseUrl = getBackendBaseUrl();
   try {
     const { action } = await params;
     const body: unknown = await request.json();
@@ -50,7 +49,7 @@ export async function POST(
     }
 
     const backendRes = await fetch(
-      `${BACKEND_URL}/api/ai/${action}`,
+      `${backendBaseUrl}/api/ai/${action}`,
       {
         method: 'POST',
         headers: {
@@ -91,7 +90,7 @@ export async function POST(
       {
         error: {
           type: 'gateway_error',
-          message: `Unable to connect to Quantum Backend at ${BACKEND_URL}: ${errorMessage}`,
+          message: `Unable to connect to Quantum Backend at ${backendBaseUrl}: ${errorMessage}`,
         },
       },
       { status: 502 }

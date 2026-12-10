@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: qora-api
+    runtime: docker
+    dockerfilePath: ./services/api/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /v1/health
+    envVars:
+      - key: QORA_ENV
+        value: production
+      - key: QORA_AUTH_SECRET
+        generateValue: true
+      - key: QORA_ALLOW_DEMO_LEARNER
+        value: "true"
+      - key: QORA_CORS_ORIGIN_REGEX
+        value: https://.*\.vercel\.app
+      - key: QORA_SANDBOX_MODE
+        value: subprocess

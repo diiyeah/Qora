@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-
-const BACKEND_URL = (process.env.QORA_API_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+import { getBackendBaseUrl } from '@/lib/backendProxy';
 
 type RouteContext = {
   params: Promise<{ path: string[] }>;
@@ -15,7 +14,8 @@ async function forwardToBackend(request: NextRequest, context: RouteContext) {
     );
   }
 
-  const targetUrl = new URL(`${BACKEND_URL}/v1/${path.map(encodeURIComponent).join('/')}`);
+  const backendBaseUrl = getBackendBaseUrl();
+  const targetUrl = new URL(`${backendBaseUrl}/v1/${path.map(encodeURIComponent).join('/')}`);
   request.nextUrl.searchParams.forEach((value, key) => {
     targetUrl.searchParams.append(key, value);
   });
@@ -61,7 +61,7 @@ async function forwardToBackend(request: NextRequest, context: RouteContext) {
         error: {
           type: 'backend_unavailable',
           line: null,
-          message: `Could not reach Qora FastAPI backend at ${BACKEND_URL}. Start uvicorn services.api.main:app on port 8000.`,
+          message: `Could not reach Qora FastAPI backend at ${backendBaseUrl}. Start uvicorn services.api.main:app on port 8000.`,
           details: {},
         },
       },

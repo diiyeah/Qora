@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import os
 import time
 from typing import Any, Literal
 
@@ -45,9 +46,24 @@ app = FastAPI(
     description="Quantum development, simulation, and Phase 3 adaptive learning API.",
     lifespan=_lifespan,
 )
+_default_origins = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:3001",
+    "http://127.0.0.1:3001",
+]
+_env_origins = [
+    origin.strip()
+    for origin in os.environ.get("QORA_CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+_cors_origins = list(dict.fromkeys([*_default_origins, *_env_origins]))
+_cors_origin_regex = os.environ.get("QORA_CORS_ORIGIN_REGEX", "").strip() or None
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=_cors_origins,
+    allow_origin_regex=_cors_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
