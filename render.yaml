@@ -1,3 +1,9 @@
+databases:
+  - name: qora-db
+    databaseName: qora
+    user: qora
+    plan: free
+
 services:
   - type: web
     name: qora-api
@@ -5,15 +11,21 @@ services:
     dockerfilePath: ./services/api/Dockerfile
     dockerContext: .
     plan: free
-    healthCheckPath: /v1/health
+    healthCheckPath: /v1/health/ready
     envVars:
       - key: QORA_ENV
         value: production
       - key: QORA_AUTH_SECRET
+        generateValue: true
+      - key: QORA_RESEARCH_SALT
         generateValue: true
       - key: QORA_ALLOW_DEMO_LEARNER
         value: "true"
       - key: QORA_CORS_ORIGIN_REGEX
         value: https://.*\.vercel\.app
       - key: QORA_SANDBOX_MODE
-        value: subprocess
+        value: local
+      - key: QORA_DATABASE_URL
+        fromDatabase:
+          name: qora-db
+          property: connectionString

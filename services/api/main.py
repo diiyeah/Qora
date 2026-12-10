@@ -220,10 +220,49 @@ class HealthResponse(BaseModel):
     version: str = "0.1.0"
 
 
+class ReadinessResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+    version: str = "0.1.0"
+    database: Literal["sqlite", "postgresql"]
+    simulator: Literal["aer"] = "aer"
+
+
 @router.get("/health", response_model=HealthResponse, tags=["health"])
 def health() -> HealthResponse:
     """Check API liveness; this does not probe simulator readiness."""
     return HealthResponse()
+
+
+@router.get(
+    "/health/ready",
+    response_model=ReadinessResponse,
+    tags=["health"],
+    responses={503: {"model": ErrorResponse}},
+)
+def readiness() -> ReadinessResponse:
+    """Check storage connectivity and Aer simulator readiness for production health probes."""
+    storage = LearnerStorage()
+    db_backend: Literal["sqlite", "postgresql"] = "postgresql" if storage.database_url is not None else "sqlite"
+    try:
+        with storage._connect() as conn:
+            conn.execute("SELECT 1")
+    except Exception as exc:
+        raise PlatformError(
+            "backend_unavailable",
+            f"Database readiness check failed ({db_backend}): {exc}",
+            status_code=503,
+        ) from exc
+
+    try:
+        simulate_bell(shots=16, seed=1)
+    except Exception as exc:
+        raise PlatformError(
+            "backend_unavailable",
+            f"Simulator readiness check failed: {exc}",
+            status_code=503,
+        ) from exc
+
+    return ReadinessResponse(database=db_backend)
 
 
 @router.post(
