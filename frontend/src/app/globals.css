@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&family=Outfit:wght@400;500;700;900&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -141,4 +141,38 @@ button:not(.monaco-editor button),select,textarea { border-radius: 12px; }
   padding: 10px;
   border-radius: 10px;
   color: #303342;
+}
+
+/* Scoped Bauhaus landing page utilities & overrides */
+.bauhaus-landing {
+  font-family: 'Outfit', 'Inter', sans-serif;
+  background-color: #F0F0F0;
+  color: #121212;
+}
+.bauhaus-landing h1,
+.bauhaus-landing h2,
+.bauhaus-landing h3,
+.bauhaus-landing h4 {
+  font-family: 'Outfit', 'Inter', sans-serif;
+}
+.bauhaus-landing button:not(.bauhaus-pill),
+.bauhaus-landing select,
+.bauhaus-landing textarea {
+  border-radius: 0px;
+}
+.pattern-dots {
+  background-image: radial-gradient(#121212 2px, transparent 2px);
+  background-size: 20px 20px;
+}
+.pattern-dots-white {
+  background-image: radial-gradient(#ffffff 2px, transparent 2px);
+  background-size: 20px 20px;
+}
+.clip-triangle {
+  clip-path: polygon(50% 0%, 0% 100%, 100% 100%);
+}
+.transition-mechanical {
+  transition-property: all;
+  transition-timing-function: cubic-bezier(0, 0, 0.2, 1);
+  transition-duration: 200ms;
 }

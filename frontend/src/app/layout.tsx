@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "QORA",
-  description: "Interactive Quantum Learning Platform",
+  title: "QORA | Quantum Computing & Adaptive Learning Platform",
+  description:
+    "Execution-grounded quantum computing development IDE, multi-backend simulator engine, verified AI repair, and adaptive learning.",
 };
 
 export default function RootLayout({
