@@ -652,7 +652,7 @@ def _build_docker_sandbox_command(
         "--tmpfs",
         "/tmp:rw,noexec,nosuid,nodev,size=64m",
         "-v",
-        f"{temp_dir}:/sandbox:ro,nosuid,nodev",
+        f"{temp_dir}:/sandbox:ro",
         "-w",
         "/sandbox",
     ]
