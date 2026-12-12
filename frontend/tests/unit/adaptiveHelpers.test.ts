@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { fetchBackend, isBackendTimeout } from '../../src/lib/backendRequest.ts';
 import {
   clampMasteryPercent,
   normalizeBackendName,
@@ -131,4 +133,39 @@ test('computeDistributionTvd calculates exact Total Variation Distance', () => {
   assert.equal(computeDistributionTvd({ '00': 0.5, '11': 0.5 }, { '00': 0.5, '11': 0.5 }), 0);
   assert.equal(computeDistributionTvd({ '00': 1.0 }, { '11': 1.0 }), 1);
   assert.equal(computeDistributionTvd({ '00': 0.75, '11': 0.25 }, { '00': 0.5, '11': 0.5 }), 0.25);
+});
+
+test('backend requests stop waiting when the upstream does not respond', async () => {
+  const previous = process.env.QORA_BACKEND_TIMEOUT_MS;
+  process.env.QORA_BACKEND_TIMEOUT_MS = '50';
+  const server = createServer(() => {});
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    await assert.rejects(fetchBackend(`http://127.0.0.1:${address.port}`), isBackendTimeout);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    if (previous === undefined) delete process.env.QORA_BACKEND_TIMEOUT_MS;
+    else process.env.QORA_BACKEND_TIMEOUT_MS = previous;
+  }
+});
+
+test('backend requests preserve HTTP errors and their response bodies', async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(422, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ error: { message: 'Invalid circuit' } }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const response = await fetchBackend(`http://127.0.0.1:${address.port}`);
+    assert.equal(response.status, 422);
+    assert.equal((await response.json()).error.message, 'Invalid circuit');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

@@ -1,18 +1,11 @@
 import { NextResponse } from 'next/server';
-import { getBackendBaseUrl, readJsonObject } from '@/lib/backendProxy';
-
-function unavailableResponse() {
-  return NextResponse.json(
-    { error: { type: 'backend_unavailable', message: 'Could not reach the workspace service. Please try again.' } },
-    { status: 503 }
-  );
-}
+import { backendFailureResponse, fetchBackend, getBackendBaseUrl, readJsonObject } from '@/lib/backendProxy';
 
 export async function GET(request: Request) {
   const authHeader = request.headers.get('authorization');
   const query = new URL(request.url).search;
   try {
-    const response = await fetch(`${getBackendBaseUrl()}/v1/workspaces${query}`, {
+    const response = await fetchBackend(`${getBackendBaseUrl()}/v1/workspaces${query}`, {
       cache: 'no-store',
       headers: authHeader ? { Authorization: authHeader } : undefined,
     });
@@ -21,8 +14,8 @@ export async function GET(request: Request) {
       response.ok ? { workspaces: body, persistent: true } : body,
       { status: response.status }
     );
-  } catch {
-    return unavailableResponse();
+  } catch (error) {
+    return backendFailureResponse(error);
   }
 }
 
@@ -32,7 +25,7 @@ export async function POST(request: Request) {
   const workspace = parsed.body;
   const authHeader = request.headers.get('authorization');
   try {
-    const response = await fetch(`${getBackendBaseUrl()}/v1/workspaces`, {
+    const response = await fetchBackend(`${getBackendBaseUrl()}/v1/workspaces`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -52,7 +45,7 @@ export async function POST(request: Request) {
       response.ok ? { success: true, workspace: body, persistent: true } : body,
       { status: response.status }
     );
-  } catch {
-    return unavailableResponse();
+  } catch (error) {
+    return backendFailureResponse(error);
   }
 }

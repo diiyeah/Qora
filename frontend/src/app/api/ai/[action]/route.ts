@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getBackendBaseUrl } from '@/lib/backendProxy';
+import { backendFailureResponse, fetchBackend, getBackendBaseUrl } from '@/lib/backendProxy';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -48,7 +48,7 @@ export async function POST(
       }
     }
 
-    const backendRes = await fetch(
+    const backendRes = await fetchBackend(
       `${backendBaseUrl}/api/ai/${action}`,
       {
         method: 'POST',
@@ -81,19 +81,6 @@ export async function POST(
       );
     }
   } catch (error: unknown) {
-    const errorMessage =
-      error instanceof Error
-        ? error.message
-        : 'Connection failed';
-
-    return NextResponse.json(
-      {
-        error: {
-          type: 'gateway_error',
-          message: `Unable to connect to Quantum Backend at ${backendBaseUrl}: ${errorMessage}`,
-        },
-      },
-      { status: 502 }
-    );
+    return backendFailureResponse(error);
   }
 }

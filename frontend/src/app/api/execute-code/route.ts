@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getBackendBaseUrl, normalizeBackendName, readJsonObject } from '@/lib/backendProxy';
+import { backendFailureResponse, fetchBackend, getBackendBaseUrl, normalizeBackendName, readJsonObject } from '@/lib/backendProxy';
 
 export async function POST(req: NextRequest) {
   const parsedBody = await readJsonObject(req);
@@ -14,7 +14,7 @@ export async function POST(req: NextRequest) {
   };
   const targetUrl = `${getBackendBaseUrl()}/v1/sandbox/execute`;
   try {
-    const response = await fetch(targetUrl, {
+    const response = await fetchBackend(targetUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -30,14 +30,6 @@ export async function POST(req: NextRequest) {
     }
     return NextResponse.json(parsed, { status: response.status });
   } catch (error) {
-    return NextResponse.json(
-      {
-        error: {
-          type: 'backend_unavailable',
-          message: `Failed to reach QORA sandbox backend at ${targetUrl}: ${error instanceof Error ? error.message : String(error)}`,
-        },
-      },
-      { status: 503 }
-    );
+    return backendFailureResponse(error);
   }
 }

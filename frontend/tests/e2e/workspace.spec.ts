@@ -6,6 +6,19 @@ const AUTH_ROLE_KEY = 'qora_user_role';
 const LEARNER_ID_KEY = 'qora_active_learner';
 
 test.describe('Development Lab Real Browser Workflows', () => {
+  test('recovers from an upstream timeout instead of staying on Running', async ({ page }) => {
+    await page.route('**/api/simulate', route => route.fulfill({
+      status: 504,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: { type: 'timeout', message: 'The quantum service took too long to respond. Please try again shortly.' } }),
+    }));
+    await page.goto('/development');
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(page.getByText('Simulation Error', { exact: true })).toBeVisible();
+    await expect(page.getByText('Ready', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeEnabled();
+  });
+
   test('supports starter circuit, drag-drop, undo/redo, Monaco code sync, noise, comparison, QASM export, and saved workspaces', async ({
     page,
     request,
@@ -101,6 +114,10 @@ test.describe('Development Lab Real Browser Workflows', () => {
       );
 
       // Running directly from the editor must use the new code, not the original debug circuit.
+      let analysisRequests = 0;
+      page.on('request', request => {
+        if (request.url().endsWith('/api/analyze')) analysisRequests += 1;
+      });
       const codeSimulation = page.waitForResponse((response) =>
         response.url().endsWith('/api/simulate') && response.request().method() === 'POST'
       );
@@ -111,6 +128,8 @@ test.describe('Development Lab Real Browser Workflows', () => {
       expect(codeResults.probabilities['11']).toBeGreaterThan(0.35);
       expect(codeResults.probabilities['01'] || 0).toBe(0);
       expect(codeResults.probabilities['10'] || 0).toBe(0);
+      await expect(page.getByText('Circuit Metrics', { exact: true })).toBeVisible();
+      expect(analysisRequests).toBe(0);
 
       // Switch back to Circuit Builder to verify sandbox code-to-circuit sync
       await page.getByRole('button', { name: 'Circuit Builder' }).click();

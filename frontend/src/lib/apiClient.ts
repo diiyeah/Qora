@@ -28,6 +28,14 @@ export interface SimulateRequest {
   confirm_cloud_submission?: boolean;
 }
 
+export interface CircuitMetrics {
+  total_gates: number;
+  qubits: number;
+  depth: number;
+  cnot_count: number;
+  gate_types: Record<string, number>;
+}
+
 export interface SimulateResponse {
   counts: Record<string, number>;
   probabilities: Record<string, number>;
@@ -42,7 +50,7 @@ export interface SimulateResponse {
     probabilities: Record<string, number>;
     bloch_vectors: Array<{ theta: number; phi: number; r: number }>;
   }>;
-  metrics?: Record<string, unknown>;
+  metrics?: CircuitMetrics;
   noise_analysis?: {
     hellinger_fidelity?: number;
     tvd?: number;
@@ -52,9 +60,17 @@ export interface SimulateResponse {
 
 const apiClient = axios.create({
   baseURL: '/api',
+  timeout: 60_000,
   headers: {
     'Content-Type': 'application/json',
   },
+});
+
+apiClient.interceptors.response.use(undefined, (error: unknown) => {
+  if (axios.isAxiosError(error) && (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')) {
+    return Promise.reject(new Error('The quantum service took too long to respond. Please try again shortly.'));
+  }
+  return Promise.reject(error);
 });
 
 export const normalizeCircuit = (circuit?: CircuitSchema): CircuitSchema | undefined => {

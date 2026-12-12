@@ -17,9 +17,18 @@ export function ResultsPanel({ circuitSchema, results, isLoading, error }: Resul
   const [evolutionStep, setEvolutionStep] = useState(0);
 
   useEffect(() => {
-    if (circuitSchema && results) {
-      QuantumAPI.analyze(circuitSchema).then(res => setMetrics(res.metrics)).catch(console.error);
+    if (results?.metrics) {
+      setMetrics(results.metrics);
+      return;
     }
+    let cancelled = false;
+    setMetrics(null);
+    if (circuitSchema && results) {
+      QuantumAPI.analyze(circuitSchema)
+        .then(res => { if (!cancelled) setMetrics(res.metrics); })
+        .catch(console.error);
+    }
+    return () => { cancelled = true; };
   }, [circuitSchema, results]);
 
   useEffect(() => {

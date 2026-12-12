@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getBackendBaseUrl } from '@/lib/backendProxy';
+import { backendFailureResponse, fetchBackend, getBackendBaseUrl } from '@/lib/backendProxy';
 
 type RouteContext = {
   params: Promise<{ path: string[] }>;
@@ -44,7 +44,7 @@ async function forwardToBackend(request: NextRequest, context: RouteContext) {
   }
 
   try {
-    const upstream = await fetch(targetUrl.toString(), init);
+    const upstream = await fetchBackend(targetUrl.toString(), init);
     if (upstream.status === 204) {
       return new NextResponse(null, { status: 204 });
     }
@@ -55,18 +55,8 @@ async function forwardToBackend(request: NextRequest, context: RouteContext) {
     } catch {
       return new NextResponse(text, { status: upstream.status });
     }
-  } catch {
-    return NextResponse.json(
-      {
-        error: {
-          type: 'backend_unavailable',
-          line: null,
-          message: `Could not reach Qora FastAPI backend at ${backendBaseUrl}. Start uvicorn services.api.main:app on port 8000.`,
-          details: {},
-        },
-      },
-      { status: 503 }
-    );
+  } catch (error) {
+    return backendFailureResponse(error);
   }
 }
 

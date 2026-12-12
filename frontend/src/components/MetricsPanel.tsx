@@ -1,12 +1,7 @@
 import React from 'react';
+import type { CircuitMetrics } from '@/lib/apiClient';
 
-export interface MetricsData {
-  total_gates: number;
-  qubits: number;
-  depth: number;
-  cnot_count: number;
-  gate_types: Record<string, number>;
-}
+export type MetricsData = CircuitMetrics;
 
 export function MetricsPanel({ metrics }: { metrics: MetricsData | null }) {
   if (!metrics) return null;

@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server';
+import { fetchBackend, isBackendTimeout } from './backendRequest';
+export { fetchBackend } from './backendRequest';
 export {
   normalizeBackendName,
   normalizeCircuitForBackend,
@@ -33,6 +35,19 @@ export async function readJsonObject(request: Request) {
   };
 }
 
+export function backendFailureResponse(error: unknown): NextResponse {
+  const timeout = isBackendTimeout(error);
+  return NextResponse.json(
+    { error: {
+      type: timeout ? 'timeout' : 'backend_unavailable',
+      message: timeout
+        ? 'The quantum service took too long to respond. It may be starting up. Please try again shortly.'
+        : 'The quantum service is unavailable. Please try again shortly.',
+    } },
+    { status: timeout ? 504 : 503 }
+  );
+}
+
 export async function proxyJsonPost(
   path: string,
   payload: unknown,
@@ -40,7 +55,7 @@ export async function proxyJsonPost(
 ): Promise<NextResponse> {
   const targetUrl = `${getBackendBaseUrl()}${path}`;
   try {
-    const response = await fetch(targetUrl, {
+    const response = await fetchBackend(targetUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -58,14 +73,6 @@ export async function proxyJsonPost(
     }
     return NextResponse.json(parsed, { status: response.status });
   } catch (error) {
-    return NextResponse.json(
-      {
-        error: {
-          type: 'backend_unavailable',
-          message: `Failed to reach QORA FastAPI backend at ${targetUrl}: ${error instanceof Error ? error.message : String(error)}`,
-        },
-      },
-      { status: 503 }
-    );
+    return backendFailureResponse(error);
   }
 }

@@ -21,6 +21,7 @@ from services.api.ai.routes import router as ai_router, verification_router
 from services.api.analyze.metrics import analyze_circuit
 from services.api.analyze.noise import evaluate_noise_sensitivity
 from services.api.convert.qiskit import qasm_to_schema, schema_to_code, schema_to_qiskit
+from services.api.convert.python_source import code_to_schema
 from services.api.errors import PlatformError
 from services.api.research.scheduler import RetentionScheduler
 from services.api.sandbox.execute import execute_sandboxed_code
@@ -484,7 +485,7 @@ def convert(request: ConvertRequest) -> dict[str, Any]:
     fmt = request.target_format.lower()
     if fmt == "qasm":
         if request.circuit is None and request.code:
-            raw = execute_sandboxed_code(request.code)
+            raw = code_to_schema(request.code)
             circuit = Circuit.model_validate(
                 {
                     "num_qubits": raw["num_qubits"],
@@ -520,7 +521,7 @@ def convert(request: ConvertRequest) -> dict[str, Any]:
         if request.qasm:
             return {"converted": qasm_to_schema(request.qasm).model_dump(mode="json")}
         if request.code:
-            raw = execute_sandboxed_code(request.code)
+            raw = code_to_schema(request.code)
             return {"converted": raw}
         raise HTTPException(status_code=400, detail="qasm or code is required for schema export")
 
